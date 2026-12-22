@@ -39,5 +39,4 @@ select = ["E", "F", "I", "B", "UP"]
 ignore = ["B008"]  # typer options are declared in defaults
 
 [tool.ruff.lint.per-file-ignores]
-"src/shadowmap/gui.py" = ["E501"]  # embedded HTML page
 "tests/*" = ["E501"]

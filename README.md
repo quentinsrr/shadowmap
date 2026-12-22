@@ -56,7 +56,7 @@ every section of the file.
 | `rewrite` | real SQL to mock SQL | yes |
 | `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
 | `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
-| `gui` | local web page (127.0.0.1, random token, Host check): review and apply, rename fake names with warnings when one repeats the real name; comments in the mapping are kept | **no** |
+| `gui` | local web page: overview (workspace, leak guard limits, regenerate, query coverage), review and apply (filters, diff, side by side, checks), mapping renames with checks, project settings and interface preferences | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
 | `validate` | leak scan, then contracts on tables or queries | yes |
@@ -75,6 +75,16 @@ MCP client configuration:
 {"mcpServers": {"shadowmap": {"command": "shadowmap",
   "args": ["serve-mcp", "--config", "/private/shadowmap.yaml", "--workspace", "/path/to/workspace"]}}}
 ```
+
+### Local web page
+
+`shadowmap gui -w <workspace>` prints `http://127.0.0.1:<port>/?t=<token>`. Run it in your own terminal: the page shows real names.
+
+- It listens on 127.0.0.1 only and checks the `Host` header (DNS rebinding).
+- The first visit trades the URL token for an `HttpOnly`, `SameSite=Strict` cookie and drops it from the address bar; API calls also need the token in a header, which another site cannot send.
+- Everything the agent wrote is displayed as text, under a strict Content-Security-Policy.
+- Writes are serialised. A mapping file edited elsewhere since the page loaded is never overwritten (HTTP 409), and every save is validated as a whole before an atomic replace that keeps the YAML comments.
+- Applying files reviews them again first; one file that is no longer ready stops the batch before anything is written.
 
 ## Guarantees
 
@@ -177,7 +187,8 @@ src/shadowmap/
   pseudonyms.py  resolver.py  rewriter.py    names, scopes, verified translation
   lineage.py  contracts.py  replay.py        analysis and gates
   review.py                                  baseline and review of the agent's work
-  gui.py                                     local web page: review/apply and mapping renames
+  project.py                                 real-side operations shared by the CLI and the web page
+  gui.py, gui.html                           local web page: server and single-file interface
   synth_db.py  env_guard.py  workspace.py    what the agent receives
   sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used
 ```

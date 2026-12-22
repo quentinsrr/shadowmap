@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f5bea'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h8' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E">
+<title>shadowmap</title>
+<style nonce="{nonce}">
+:root {
+  --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6eb; --hover: #f0f2f5;
+  --accent: #2f5bea; --accent-text: #fff; --good: #137a3e; --good-bg: #e7f6ec; --bad: #b42318; --bad-bg: #fdecea;
+  --warn: #9a5b00; --warn-bg: #fff4e0; --code: #f3f4f6; --radius: 8px; --shadow: 0 1px 2px #0000000d;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+}
+:root[data-theme=dark] {
+  --bg: #111418; --panel: #1a1e24; --text: #e6e8eb; --muted: #98a2b3; --line: #2c323b; --hover: #222830;
+  --accent: #6b8cff; --accent-text: #0b0e13; --good: #4ccb7f; --good-bg: #12301f; --bad: #ff7b72; --bad-bg: #3a1716;
+  --warn: #f0b54a; --warn-bg: #33270f; --code: #14171c; --shadow: none;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+button, input, select, textarea { font: inherit; color: inherit; }
+.app { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
+aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 16px 10px; gap: 2px; }
+.brand { font-weight: 700; font-size: 16px; padding: 0 10px 14px; letter-spacing: .2px; }
+.brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+.nav { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0;
+       padding: 8px 10px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.nav:hover { background: var(--hover); color: var(--text); }
+.nav[aria-current=page] { background: var(--hover); color: var(--text); font-weight: 600; }
+.nav .count { margin-left: auto; font-size: 12px; min-width: 20px; text-align: center; padding: 0 6px; border-radius: 10px; background: var(--line); }
+.nav .count.warn { background: var(--warn-bg); color: var(--warn); }
+.nav .count:empty { display: none; }
+aside footer { margin-top: auto; color: var(--muted); font-size: 12px; padding: 10px; }
+main { overflow: auto; }
+.page { max-width: 1180px; margin: 0 auto; padding: 24px 28px 60px; }
+.head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+.head h1 { font-size: 20px; margin: 0; }
+.head .sub { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.card > header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+.card > header h2 { font-size: 14px; margin: 0; }
+.card > .body { padding: 14px 16px; }
+.page > * + * { margin-top: 16px; }
+.grid > .card { margin: 0; }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+.btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel);
+       padding: 6px 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+.btn.danger { color: var(--bad); }
+.btn.primary.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.primary.danger:hover:not(:disabled) { background: var(--bad); }
+.btn.small { padding: 2px 8px; font-size: 12px; }
+.badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--hover); color: var(--muted); font-weight: 600; }
+.badge.good { background: var(--good-bg); color: var(--good); }
+.badge.bad { background: var(--bad-bg); color: var(--bad); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+.notice { padding: 10px 14px; border-radius: var(--radius); margin-bottom: 16px; display: flex; gap: 12px; align-items: center; }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+.notice.bad { background: var(--bad-bg); color: var(--bad); }
+.notice.good { background: var(--good-bg); color: var(--good); }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+pre { margin: 0; padding: 12px; background: var(--code); border-radius: 6px; overflow: auto; font: 12.5px/1.55 var(--mono); max-height: 520px; }
+.diff .add { color: var(--good); background: var(--good-bg); display: block; }
+.diff .del { color: var(--bad); background: var(--bad-bg); display: block; }
+.diff .hunk { color: var(--muted); display: block; }
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.seg button { border: 0; background: none; padding: 5px 11px; cursor: pointer; color: var(--muted); border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed=true] { background: var(--hover); color: var(--text); font-weight: 600; }
+input[type=search], input[type=text], input[type=number], select, textarea {
+  border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 9px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea { width: 100%; font: 12.5px/1.5 var(--mono); resize: vertical; min-height: 70px; }
+.file { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; }
+.file > summary { list-style: none; padding: 10px 14px; display: flex; gap: 10px; align-items: center; cursor: pointer; }
+.file > summary::-webkit-details-marker { display: none; }
+.file > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+.file[open] > summary::before { transform: rotate(90deg); }
+.file > summary .name { font-weight: 600; font-family: var(--mono); font-size: 13px; }
+.file > summary .target { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file .content { border-top: 1px solid var(--line); padding: 12px 14px; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -4px 0 12px; }
+.tabs button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.split h3 { font-size: 12px; color: var(--muted); margin: 0 0 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.checks { list-style: none; margin: 0; padding: 0; }
+.checks li { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.checks li:last-child { border-bottom: 0; }
+.actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+table.data { width: 100%; border-collapse: collapse; background: var(--panel); }
+table.data th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px;
+                padding: 8px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+table.data td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.data tr:hover td { background: var(--hover); }
+table.data td input { width: 100%; font: 12.5px var(--mono); }
+table.data tr.dirty td:first-child { box-shadow: inset 3px 0 var(--accent); }
+table.data td input.invalid { border-color: var(--bad); background: var(--bad-bg); }
+.tablewrap { border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; max-height: calc(100vh - 210px); }
+.form { display: grid; grid-template-columns: 220px 1fr; gap: 14px 20px; align-items: start; }
+.form label { font-weight: 600; padding-top: 6px; }
+.form .help { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; padding-top: 6px; cursor: pointer; }
+.empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.empty strong { display: block; color: var(--text); font-size: 15px; margin-bottom: 4px; }
+.progress { height: 3px; position: fixed; top: 0; left: 0; right: 0; background: var(--accent); transform-origin: left; animation: load 1.2s ease-in-out infinite; z-index: 50; }
+.progress[hidden] { display: none; }
+@keyframes load { 0% { transform: scaleX(0); } 50% { transform: scaleX(.7); } 100% { transform: scaleX(1); opacity: 0; } }
+.toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 60; max-width: 420px; }
+.toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px;
+         padding: 10px 14px; box-shadow: 0 6px 20px #0002; overflow-wrap: anywhere; }
+.toast.good { border-left-color: var(--good); } .toast.bad { border-left-color: var(--bad); }
+dialog { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); padding: 0; min-width: 380px; max-width: 560px; }
+dialog::backdrop { background: #0006; }
+dialog .body { padding: 18px 20px; }
+dialog h2 { margin: 0 0 8px; font-size: 16px; }
+dialog p { margin: 0; overflow-wrap: anywhere; }
+dialog .actions { justify-content: flex-end; padding: 12px 20px; border-top: 1px solid var(--line); margin: 0; }
+kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; background: var(--code); }
+@media (max-width: 800px) { .app { grid-template-columns: 1fr; } aside { flex-direction: row; overflow: auto; } aside footer, .brand small { display: none; } .split, .form { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="progress" id="progress" hidden></div>
+<div class="app">
+  <aside>
+    <div class="brand">shadowmap<small>real side · local only</small></div>
+    <button class="nav" data-view="overview">Overview</button>
+    <button class="nav" data-view="review">Review <span class="count" id="count-review"></span></button>
+    <button class="nav" data-view="mapping">Mapping <span class="count warn" id="count-mapping"></span></button>
+    <button class="nav" data-view="settings">Settings</button>
+    <footer id="footer"></footer>
+  </aside>
+  <main><div class="page" id="page"></div></main>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<dialog id="dialog"><div class="body"><h2 id="dialog-title"></h2><p id="dialog-text"></p></div>
+  <div class="actions"><button class="btn" value="cancel" id="dialog-cancel">Cancel</button><button class="btn primary" id="dialog-ok">Confirm</button></div></dialog>
+<script nonce="{nonce}">
+"use strict";
+const TOKEN = {token};
+const $ = id => document.getElementById(id);
+const page = $("page");
+
+// ---- preferences (browser only) -------------------------------------------------------------
+const PREFS_KEY = "shadowmap.prefs";
+const DEFAULT_PREFS = { theme: "system", reviewView: "diff", confirmApply: true, autoRefresh: 0, expandAll: false };
+let prefs = { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")) };
+function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); applyTheme(); scheduleRefresh(); }
+function applyTheme() {
+  const dark = prefs.theme === "dark" || (prefs.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+applyTheme();
+
+// ---- helpers --------------------------------------------------------------------------------
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "value" && "value" in node) node.value = v;
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false)
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+}
+// replaceChildren would print null as text: optional parts are dropped instead
+function fill(node, ...children) {
+  node.replaceChildren(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+}
+function toast(text, kind = "") {
+  const t = el("div", { class: "toast " + kind }, text);
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), kind === "bad" ? 9000 : 4500);
+}
+let busy = 0;
+function loading(on) { busy += on ? 1 : -1; $("progress").hidden = busy <= 0; }
+async function call(path, body) {
+  const options = { headers: { "X-Shadowmap-Token": TOKEN } };
+  if (body !== undefined) {
+    options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body);
+  }
+  loading(true);
+  try {
+    const response = await fetch(path, options);
+    const data = await response.json().catch(() => ({ error: response.statusText }));
+    if (!response.ok) { const e = new Error(data.error || response.statusText); e.status = response.status; throw e; }
+    return data;
+  } finally { loading(false); }
+}
+function ask(title, text, ok = "Confirm", danger = false) {
+  return new Promise(resolve => {
+    const d = $("dialog");
+    $("dialog-title").textContent = title; $("dialog-text").textContent = text;
+    $("dialog-ok").textContent = ok; $("dialog-ok").className = "btn " + (danger ? "primary danger" : "primary");
+    const done = v => { d.close(); resolve(v); };
+    $("dialog-ok").onclick = () => done(true); $("dialog-cancel").onclick = () => done(false);
+    d.oncancel = () => resolve(false);
+    d.showModal(); $("dialog-ok").focus();
+  });
+}
+function head(title, sub, ...actions) {
+  return el("div", { class: "head" }, el("div", {}, el("h1", {}, title), sub ? el("div", { class: "sub" }, sub) : null),
+            el("div", { class: "spacer" }), ...actions);
+}
+function card(title, body, ...extra) {
+  return el("section", { class: "card" }, el("header", {}, el("h2", {}, title), el("div", { class: "spacer" }), ...extra),
+            el("div", { class: "body" }, body));
+}
+function badge(text, kind = "") { return el("span", { class: "badge " + kind }, text); }
+function when(iso) { return iso ? new Date(iso).toLocaleString() : "—"; }
+function diffBlock(text) {
+  const pre = el("pre", { class: "diff" });
+  for (const line of text.replace(/\n$/, "").split("\n")) {
+    const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+") && !line.startsWith("+++") ? "add"
+              : line.startsWith("-") && !line.startsWith("---") ? "del" : "";
+    pre.append(cls ? el("span", { class: cls }, line) : line, cls ? "" : "\n");
+  }
+  return pre;
+}
+function seg(options, current, onchange) {
+  const box = el("div", { class: "seg", role: "group" });
+  for (const [value, label] of options) {
+    box.append(el("button", { "aria-pressed": String(value === current), onclick: () => {
+      for (const b of box.children) b.setAttribute("aria-pressed", "false");
+      box.querySelector(`[data-v="${value}"]`).setAttribute("aria-pressed", "true"); onchange(value);
+    }, "data-v": value }, label));
+  }
+  return box;
+}
+
+// ---- navigation -----------------------------------------------------------------------------
+const views = {};
+let current = null, leaveGuard = null;
+async function go(view, force = false) {
+  if (!force && leaveGuard && !(await leaveGuard())) return;
+  leaveGuard = null; current = view;
+  for (const b of document.querySelectorAll(".nav")) b.setAttribute("aria-current", b.dataset.view === view ? "page" : "false");
+  history.replaceState(null, "", "#" + view);
+  page.replaceChildren();
+  try { await views[view](); }
+  catch (e) {
+    fill(page, head(view[0].toUpperCase() + view.slice(1)),
+      el("div", { class: "notice bad" }, e.message));
+  }
+}
+for (const b of document.querySelectorAll(".nav")) b.addEventListener("click", () => go(b.dataset.view));
+window.addEventListener("beforeunload", e => { if (leaveGuard) { e.preventDefault(); e.returnValue = ""; } });
+
+// ---- overview -------------------------------------------------------------------------------
+views.overview = async () => {
+  const s = await call("/api/status");
+  $("footer").textContent = "v" + s.version;
+  $("count-mapping").textContent = s.mapping.risky || "";
+  const ws = s.workspace, m = s.mapping;
+  const out = [head("Overview", m.path, el("button", { class: "btn", onclick: () => go("overview") }, "Refresh"))];
+  if (ws.generated && ws.stale)
+    out.push(el("div", { class: "notice warn" }, "The mapping changed after the workspace was generated: the agent still sees the old names.",
+             el("div", { class: "spacer" }), el("button", { class: "btn", onclick: () => regenerate("", 1) }, "Regenerate now")));
+  if (!ws.generated)
+    out.push(el("div", { class: "notice warn" }, "No workspace yet at " + ws.path + ".", el("div", { class: "spacer" }),
+             el("button", { class: "btn primary", onclick: () => regenerate("", 1) }, "Generate")));
+
+  const mapping = el("dl", { class: "kv" },
+    el("dt", {}, "Real dialect"), el("dd", {}, m.dialect),
+    el("dt", {}, "Schemas · tables · columns"), el("dd", {}, `${m.schemas} · ${m.tables} · ${m.columns}`),
+    el("dt", {}, "Environment variables"), el("dd", {}, m.env),
+    el("dt", {}, "Real query files"), el("dd", {}, m.queries),
+    el("dt", {}, "Modified"), el("dd", {}, when(m.modified_at)),
+    el("dt", {}, "Fake names to check"), el("dd", {}, m.risky ? badge(m.risky + " may reveal the real one", "warn") : badge("none", "good")));
+
+  const table = el("select", { "aria-label": "slice around" }, el("option", { value: "" }, "All tables"),
+                   s.fake_tables.map(t => el("option", { value: t }, t)));
+  const depth = el("input", { type: "number", min: 0, max: 20, value: 1, "aria-label": "slice depth" });
+  depth.style.width = "70px";
+  const workspace = el("div", {},
+    el("dl", { class: "kv" },
+      el("dt", {}, "Path"), el("dd", { class: "mono" }, ws.path),
+      el("dt", {}, "Generated"), el("dd", {}, ws.generated ? when(ws.generated_at) : "never"),
+      ws.generated ? [el("dt", {}, "Tables · rows"), el("dd", {}, `${ws.tables.length} · ${ws.rows.toLocaleString()}`),
+                      el("dt", {}, "Query files handed over"), el("dd", {}, ws.files ?? "unknown")] : null),
+    el("div", { class: "actions" }, "Slice", table, "depth", depth, el("div", { class: "spacer" }),
+       el("button", { class: "btn primary", onclick: () => regenerate(table.value, +depth.value) }, ws.generated ? "Regenerate" : "Generate")));
+
+  const guard = s.guard.length ? el("ul", {}, s.guard.map(g => el("li", {}, g)))
+    : el("p", { class: "muted" }, "Every real name and value is searched in what the agent receives.");
+
+  const coverageBody = el("div", {}, el("p", { class: "muted" },
+    "Translate every real query file and count failures by kind. Nothing is written."));
+  out.push(el("div", { class: "grid" }, card("Mapping", mapping), card("Workspace", workspace)),
+           el("div", { class: "card" }, el("header", {}, el("h2", {}, "Leak guard"), el("div", { class: "spacer" }),
+              s.guard.length ? badge(s.guard.length + " limit(s)", "warn") : badge("full coverage", "good")),
+              el("div", { class: "body" }, guard)),
+           card("Query coverage", coverageBody, el("button", { class: "btn", onclick: () => coverage(coverageBody) }, "Run")));
+  fill(page, ...out);
+};
+async function regenerate(table, depth) {
+  const scope = table ? `the slice around ${table} (depth ${depth})` : "all tables";
+  if (!(await ask("Regenerate the workspace?", `The workspace is rebuilt from the mapping with ${scope}. Files the agent changed and that were not applied are lost.`, "Regenerate", true))) return;
+  try {
+    const r = await call("/api/generate", { table: table || null, depth });
+    toast(`Workspace ready: ${Object.keys(r.tables).length} table(s), ${r.files} query file(s), leak scan passed`, "good");
+    go(current, true);
+  } catch (e) { toast(e.message, "bad"); }
+}
+async function coverage(box) {
+  fill(box, el("p", { class: "muted" }, "Translating…"));
+  try {
+    const r = await call("/api/coverage", {});
+    const pct = r.total ? Math.round(100 * r.translated / r.total) : 0;
+    const rows = r.failures.map(f => el("tr", {}, el("td", { class: "mono" }, f.path), el("td", {}, f.kind), el("td", { class: "mono" }, f.message)));
+    fill(box, 
+      el("p", {}, el("strong", {}, `${r.translated}/${r.total}`), ` file(s) translated (${pct} %)`),
+      r.kinds.length ? el("table", { class: "data" }, el("thead", {}, el("tr", {}, el("th", {}, "Failure kind"), el("th", {}, "Files"))),
+        el("tbody", {}, r.kinds.map(([k, n]) => el("tr", {}, el("td", {}, k), el("td", {}, n))))) : null,
+      rows.length ? el("details", {}, el("summary", {}, "Files and messages (real names)"),
+        el("div", { class: "tablewrap" }, el("table", { class: "data" },
+          el("thead", {}, el("tr", {}, el("th", {}, "File"), el("th", {}, "Kind"), el("th", {}, "Message"))), el("tbody", {}, rows)))) : null,
+      el("div", { class: "actions" }, el("button", { class: "btn small", onclick: () => {
+        navigator.clipboard.writeText([`${r.translated}/${r.total} file(s) translated`, ...r.kinds.map(([k, n]) => `  ${n}  ${k}`)].join("\n"));
+        toast("Counts copied: they hold no real name", "good");
+      } }, "Copy counts (safe to share)")));
+  } catch (e) { fill(box, el("div", { class: "notice bad" }, e.message)); }
+}
+
+// ---- review ---------------------------------------------------------------------------------
+let reviewFilter = "changed", reviewSearch = "";
+views.review = async () => {
+  const all = await call("/api/review");
+  const changed = all.filter(i => i.status !== "unchanged");
+  const ready = changed.filter(i => i.applicable);
+  $("count-review").textContent = changed.length || "";
+  const list = el("div");
+  const filters = {
+    changed: i => i.status !== "unchanged", ready: i => i.applicable,
+    failing: i => i.status !== "unchanged" && i.status !== "deleted" && !i.applicable && !(i.ok && !i.diff),
+    modified: i => i.status === "modified", new: i => i.status === "new", deleted: i => i.status === "deleted",
+  };
+  const render = () => {
+    const shown = changed.filter(filters[reviewFilter]).filter(i => !reviewSearch || i.name.toLowerCase().includes(reviewSearch) || i.target.toLowerCase().includes(reviewSearch));
+    fill(list, ...(shown.length ? shown.map(fileCard) : [el("div", { class: "empty card" },
+      el("strong", {}, changed.length ? "No file matches" : "Nothing to review"),
+      changed.length ? "Change the filter or the search." : `The agent has not changed any of the ${all.length} file(s) since the workspace was generated.`)]));
+  };
+  const count = f => changed.filter(filters[f]).length;
+  const search = el("input", { type: "search", placeholder: "Filter by file", value: reviewSearch, oninput: () => { reviewSearch = search.value.toLowerCase(); render(); } });
+  const applyAll = el("button", { class: "btn primary", disabled: !ready.length, onclick: () => apply(ready.map(i => i.name)) }, `Apply ready (${ready.length})`);
+  fill(page, 
+    head("Review", `${changed.length} changed · ${all.length - changed.length} unchanged · checked on the synthetic database, translated back to real names`,
+         el("button", { class: "btn", onclick: () => go("review") }, "Refresh"), applyAll),
+    el("div", { class: "toolbar" },
+      seg([["changed", `All (${changed.length})`], ["ready", `Ready (${count("ready")})`], ["failing", `Failing (${count("failing")})`],
+           ["modified", `Modified (${count("modified")})`], ["new", `New (${count("new")})`], ["deleted", `Deleted (${count("deleted")})`]],
+          reviewFilter, v => { reviewFilter = v; render(); }),
+      el("div", { class: "spacer" }), search),
+    list);
+  render();
+};
+function fileCard(item) {
+  const state = item.status === "deleted" ? badge("deleted", "") : item.applicable ? badge("ready", "good")
+    : item.ok && !item.diff ? badge("same as real", "") : badge("failing", "bad");
+  const details = el("details", { class: "file", open: prefs.expandAll || undefined },
+    el("summary", {}, badge(item.status), el("span", { class: "name" }, item.name), state,
+       item.target ? el("span", { class: "target", title: item.target }, "→ " + item.target) : null));
+  const content = el("div", { class: "content" });
+  details.append(content);
+  if (item.status === "deleted") {
+    content.append(el("p", { class: "muted" }, "Deleted by the agent. The real file is left untouched; delete it yourself if that is intended."));
+    return details;
+  }
+  const panes = {
+    diff: () => item.diff ? diffBlock(item.diff) : el("p", { class: "muted" }, item.real_sql ? "No difference with the real file." : "No translation: the checks failed."),
+    split: () => el("div", { class: "split" }, el("div", {}, el("h3", {}, "Agent (fake names)"), el("pre", {}, item.fake_sql)),
+                    el("div", {}, el("h3", {}, "Translated (real names)"), item.real_sql ? el("pre", {}, item.real_sql) : el("p", { class: "muted" }, "Not translated."))),
+    checks: () => el("ul", { class: "checks" }, item.checks.map(c => el("li", {},
+      badge(c.status, c.status === "pass" ? "good" : c.status === "fail" ? "bad" : ""), el("span", {}, c.name),
+      c.detail ? el("span", { class: "muted" }, c.detail) : null))),
+  };
+  const body = el("div");
+  const tabs = el("div", { class: "tabs", role: "tablist" });
+  const show = key => {
+    for (const b of tabs.children) b.setAttribute("aria-selected", String(b.dataset.k === key));
+    fill(body, panes[key]());
+  };
+  for (const [key, label] of [["diff", "Diff with real file"], ["split", "Side by side"], ["checks", `Checks (${item.checks.length})`]])
+    tabs.append(el("button", { role: "tab", "data-k": key, onclick: () => show(key) }, label));
+  content.append(tabs, body);
+  if (item.error) content.append(el("div", { class: "notice bad" }, "Translation refused: " + item.error));
+  if (item.applicable) content.append(el("div", { class: "actions" },
+    el("button", { class: "btn primary", onclick: () => apply([item.name]) }, "Apply to the real project"),
+    el("span", { class: "muted" }, "Writes " + item.target)));
+  show(item.ok ? prefs.reviewView : "checks");
+  return details;
+}
+async function apply(names) {
+  if (!names.length) return;
+  if (prefs.confirmApply && !(await ask(names.length > 1 ? `Apply ${names.length} files?` : "Apply this file?",
+      "The real project files are overwritten with the translated SQL. Each file is reviewed again first.", "Apply"))) return;
+  try {
+    const r = await call("/api/apply", { names });
+    toast(`Written: ${r.written.join(", ")}`, "good");
+    go("review", true);
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+// ---- mapping --------------------------------------------------------------------------------
+const NAME = /^[a-z_][a-z0-9_]*$/, ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+let mapSearch = "", mapKind = "", mapRisky = false;
+views.mapping = async () => {
+  const data = await call("/api/mapping");
+  let version = data.version;
+  const generic = new Set(data.generic);
+  const rows = data.rows.map(r => ({ ...r, value: r.fake }));
+  $("count-mapping").textContent = rows.filter(r => r.warnings.length).length || "";
+  const tbody = el("tbody");
+  const counter = el("span", { class: "muted" });
+  const save = el("button", { class: "btn primary", disabled: true, onclick: () => submit() }, "Save");
+  const revert = el("button", { class: "btn", disabled: true, onclick: () => { for (const r of rows) r.value = r.fake; render(); } }, "Revert");
+  const dirty = () => rows.filter(r => r.value !== r.fake);
+  const problems = () => {
+    const out = new Map(), seen = new Map();
+    for (const r of rows) {
+      const v = r.value.trim();
+      if (!(r.kind === "env" ? ENV_NAME : NAME).test(v)) out.set(r, r.kind === "env" ? "letters, digits and _ only" : "lower case letters, digits and _ only");
+      const key = r.kind + "|" + r.scope + "|" + v.toLowerCase();
+      if (seen.has(key)) { out.set(r, "used twice in the same place"); out.set(seen.get(key), "used twice in the same place"); }
+      seen.set(key, r);
+    }
+    return out;
+  };
+  const warningsOf = r => {
+    const real = r.real.toLowerCase(), fake = r.value.trim().toLowerCase();
+    const tokens = s => new Set(s.split(/[^a-z0-9]+/).filter(t => t.length >= 3 && !generic.has(t)));
+    if (fake === real) return ["same as the real name"];
+    const shared = [...tokens(real)].filter(t => tokens(fake).has(t)).sort();
+    if (shared.length) return [`shares ${shared.join(", ")} with the real name`];
+    if (fake.length >= 4 && real.includes(fake)) return ["contained in the real name"];
+    return [];
+  };
+  const suggest = r => {
+    const prefix = { schema: "s", table: "t", column: "c", env: "VAR_", function: "fn_" }[r.kind];
+    const used = new Set(rows.filter(o => o.kind === r.kind && o.scope === r.scope).map(o => o.value.toLowerCase()));
+    for (let n = 1; ; n++) { const name = prefix + String(n).padStart(2, "0"); if (!used.has(name.toLowerCase())) return name; }
+  };
+  const update = () => {
+    const d = dirty().length, bad = problems();
+    counter.textContent = d ? `${d} unsaved change(s)` : "";
+    save.disabled = !d || [...bad.keys()].some(r => r.value !== r.fake);
+    revert.disabled = !d;
+    save.textContent = d ? `Save (${d})` : "Save";
+    leaveGuard = d ? () => ask("Leave without saving?", `${d} renamed name(s) are not saved.`, "Leave", true) : null;
+  };
+  const render = () => {
+    const bad = problems();
+    const shown = rows.filter(r => (!mapKind || r.kind === mapKind) && (!mapRisky || warningsOf(r).length)
+      && (!mapSearch || (r.scope + "." + r.real + " " + r.value).toLowerCase().includes(mapSearch)));
+    fill(tbody, ...shown.map(r => {
+      const input = el("input", { type: "text", value: r.value, spellcheck: "false", autocomplete: "off", "aria-label": `fake name of ${r.real}` });
+      const note = el("td");
+      const tr = el("tr", {}, el("td", {}, badge(r.kind)), el("td", { class: "mono" }, r.kind === "column" || r.kind === "table" ? el("span", { class: "muted" }, r.scope + ".") : null, r.real),
+                    el("td", {}, input), note,
+                    el("td", {}, el("button", { class: "btn small", title: "Neutral name", onclick: () => { r.value = suggest(r); input.value = r.value; refresh(); } }, "Suggest")));
+      const refresh = () => {
+        const problem = problems().get(r), warn = warningsOf(r);
+        input.classList.toggle("invalid", !!problem);
+        tr.classList.toggle("dirty", r.value !== r.fake);
+        fill(note, problem ? badge(problem, "bad") : warn.length ? badge(warn[0], "warn") : "");
+        update();
+      };
+      input.addEventListener("input", () => { r.value = input.value; refresh(); });
+      refresh();
+      return tr;
+    }));
+    if (!shown.length) tbody.append(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No entry matches.")));
+    update();
+  };
+  const submit = async () => {
+    const changes = dirty().map(r => ({ path: r.path, fake: r.value.trim() }));
+    try {
+      await call("/api/mapping", { changes, version });
+      leaveGuard = null;
+      toast(`Saved ${changes.length} name(s). Regenerate the workspace so that the agent sees them.`, "good");
+      go("mapping", true);
+    } catch (e) {
+      toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page to see the current names." : e.message, "bad");
+    }
+  };
+  const search = el("input", { type: "search", placeholder: "Search real or fake names", value: mapSearch, oninput: () => { mapSearch = search.value.toLowerCase(); render(); } });
+  const kinds = el("select", { "aria-label": "kind", onchange: () => { mapKind = kinds.value; render(); } },
+    el("option", { value: "" }, "All kinds"), ["schema", "table", "column", "env", "function"].filter(k => rows.some(r => r.kind === k)).map(k => el("option", { value: k }, k)));
+  kinds.value = mapKind;
+  const risky = el("input", { type: "checkbox", checked: mapRisky || undefined, onchange: () => { mapRisky = risky.checked; render(); } });
+  fill(page, 
+    head("Mapping", `${rows.length} names · fake names are what the agent sees; comments in the file are kept`, counter, revert, save),
+    el("div", { class: "toolbar" }, search, kinds, el("label", { class: "switch" }, risky, "Only names that may reveal the real one")),
+    el("div", { class: "tablewrap" }, el("table", { class: "data" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Kind"), el("th", {}, "Real name"), el("th", {}, "Fake name"), el("th", {}, "Check"), el("th", {}, ""))), tbody)));
+  render();
+};
+
+// ---- settings -------------------------------------------------------------------------------
+views.settings = async () => {
+  const s = await call("/api/settings");
+  const v = s.values;
+  const lines = a => a.join("\n"), list = t => t.split("\n").map(x => x.trim()).filter(Boolean);
+  const field = (label, control, help) => [el("label", {}, label), el("div", {}, control, help ? el("div", { class: "help" }, help) : null)];
+  const dialect = el("select", {}, s.dialects.map(d => el("option", { value: d }, d))); dialect.value = v.real_dialect;
+  const mask = el("input", { type: "checkbox", checked: v.mask_numbers || undefined });
+  const envFile = el("input", { type: "text", value: v.real_env_file, placeholder: ".env", spellcheck: "false" }); envFile.style.width = "100%";
+  const areas = {};
+  for (const k of ["queries", "safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts"])
+    areas[k] = el("textarea", { spellcheck: "false", rows: Math.max(3, v[k].length + 1) }, lines(v[k]));
+  const agentEnv = el("textarea", { spellcheck: "false", rows: Math.max(3, Object.keys(v["agent.env"]).length + 1) }, Object.entries(v["agent.env"]).map(([k, x]) => `${k}=${x}`).join("\n"));
+  const project = el("div", { class: "form" },
+    field("Seed", el("div", { class: "mono", }, String(s.seed)), "Read only: changing it changes every pseudonym and the synthetic data. Edit the file if you really mean it."),
+    field("Real dialect", dialect, "SQL dialect of the real project."),
+    field("Mask numbers", el("label", { class: "switch" }, mask, "Numbers compared to data become pseudonyms"), "Turn off only if the numbers in your queries reveal nothing."),
+    field("Real .env file", envFile, "Read only to check that its values never leak. Relative to the mapping file."),
+    field("Query files", areas.queries, "Globs of real SQL files, one per line, e.g. sql/**/*.sql"),
+    field("Safe identifiers", areas.safe_identifiers, "Aliases the agent may see as they are, one per line."),
+    field("Safe literals", areas.safe_literals, "Literals the agent may see as they are, one per line."),
+    field("Allowed terms", areas.allow_terms, "Real names the text scanner ignores (common words), one per line."),
+    field("Agent markers", areas["agent.markers"], "Environment variables set by your coding agent: real-side commands refuse to run when one is present."),
+    field("Agent hosts", areas["agent.hosts"], "Hosts the sandboxed agent may reach over HTTPS, one per line. Empty: offline."),
+    field("Agent environment", agentEnv, "Extra variables inside the agent sandbox, NAME=value per line. Never put a real secret here."));
+  const saveProject = el("button", { class: "btn primary", onclick: async () => {
+    const env = {};
+    for (const line of list(agentEnv.value)) {
+      const i = line.indexOf("=");
+      if (i < 1) { toast(`Agent environment: "${line}" is not NAME=value`, "bad"); return; }
+      env[line.slice(0, i).trim()] = line.slice(i + 1);
+    }
+    const values = { real_dialect: dialect.value, mask_numbers: mask.checked, real_env_file: envFile.value.trim(), "agent.env": env };
+    for (const [k, a] of Object.entries(areas)) values[k] = list(a.value);
+    try { await call("/api/settings", { values, version: s.version }); toast("Settings saved. Regenerate the workspace to apply them.", "good"); go("settings", true); }
+    catch (e) { toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page first." : e.message, "bad"); }
+  } }, "Save settings");
+
+  const theme = seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs.theme, x => { prefs.theme = x; savePrefs(); });
+  const view = seg([["diff", "Diff"], ["split", "Side by side"], ["checks", "Checks"]], prefs.reviewView, x => { prefs.reviewView = x; savePrefs(); });
+  const confirmBox = el("input", { type: "checkbox", checked: prefs.confirmApply || undefined, onchange: () => { prefs.confirmApply = confirmBox.checked; savePrefs(); } });
+  const expand = el("input", { type: "checkbox", checked: prefs.expandAll || undefined, onchange: () => { prefs.expandAll = expand.checked; savePrefs(); } });
+  const refresh = el("select", { onchange: () => { prefs.autoRefresh = +refresh.value; savePrefs(); } },
+    [[0, "Off"], [15, "Every 15 s"], [30, "Every 30 s"], [60, "Every minute"]].map(([n, l]) => el("option", { value: n }, l)));
+  refresh.value = String(prefs.autoRefresh);
+  const interface_ = el("div", { class: "form" },
+    field("Theme", theme), field("Default review view", view),
+    field("Confirm before applying", el("label", { class: "switch" }, confirmBox, "Ask before writing real files")),
+    field("Expand files", el("label", { class: "switch" }, expand, "Open every file in the review")),
+    field("Refresh the review", refresh, "Reload the review while you watch the agent work. Paused while a dialog is open."),
+    field("Reset", el("button", { class: "btn", onclick: () => { prefs = { ...DEFAULT_PREFS }; savePrefs(); go("settings", true); } }, "Restore defaults")));
+  fill(page, head("Settings", "Project settings are saved in the mapping file; interface preferences stay in this browser."),
+    card("Project", project, saveProject), card("Interface", interface_),
+    card("Keyboard", el("dl", { class: "kv" }, el("dt", {}, el("kbd", {}, "1"), "–", el("kbd", {}, "4")), el("dd", {}, "Overview, Review, Mapping, Settings"),
+      el("dt", {}, el("kbd", {}, "R")), el("dd", {}, "Refresh the current view"), el("dt", {}, el("kbd", {}, "Ctrl"), "+", el("kbd", {}, "S")), el("dd", {}, "Save the mapping"))));
+};
+
+// ---- global ---------------------------------------------------------------------------------
+let timer = null;
+function scheduleRefresh() {
+  clearInterval(timer);
+  if (prefs.autoRefresh) timer = setInterval(() => {
+    if (current === "review" && !$("dialog").open && !busy && document.visibilityState === "visible") {
+      const open = [...document.querySelectorAll(".file[open] .name")].map(n => n.textContent);
+      go("review", true).then(() => { for (const d of document.querySelectorAll(".file")) if (open.includes(d.querySelector(".name").textContent)) d.open = true; });
+    }
+  }, prefs.autoRefresh * 1000);
+}
+document.addEventListener("keydown", e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+    e.preventDefault();
+    const save = [...document.querySelectorAll(".head .btn.primary")].find(b => b.textContent.startsWith("Save"));
+    if (save && !save.disabled) save.click();
+    return;
+  }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey || $("dialog").open) return;
+  const view = { 1: "overview", 2: "review", 3: "mapping", 4: "settings" }[e.key];
+  if (view) go(view); else if (e.key === "r" || e.key === "R") go(current);
+});
+const start = location.hash.slice(1);
+scheduleRefresh();
+go(views[start] ? start : "overview");
+call("/api/review").then(items => { $("count-review").textContent = items.filter(i => i.status !== "unchanged").length || ""; }).catch(() => {});
+</script>
+</body>
+</html>

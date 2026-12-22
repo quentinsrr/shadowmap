@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
@@ -21,21 +20,17 @@ from typing import Annotated, Any
 import duckdb
 import typer
 
-from .config import ShadowConfig, TableKey, load_config, sql_files
 from .contracts import Report, check_query, check_tables
 from .ddl_import import draft_mapping
-from .env_guard import LeakGuard, real_env_values, wrapped_env
-from .errors import ConfigError, ShadowmapError, UnknownIdentifierError
+from .env_guard import LeakGuard, wrapped_env
+from .errors import ConfigError, ShadowmapError
 from .lineage import Lineage
 from .mcp_server import McpServer
+from .project import REFUSAL, Context, agent_session, database, guard_warnings
 from .proxy import AllowlistProxy
-from .pseudonyms import PseudonymStore
 from .replay import DryRunReplayExecutor, prepare
-from .review import mark_applied, review, save_baseline
-from .rewriter import Rewriter
 from .sandbox import run_sandboxed, sandbox_command
 from .synth_db import open_sandbox
-from .workspace import DATABASE, MANIFEST, build_workspace
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_enable=False)
 
@@ -81,84 +76,6 @@ DEFAULT_CONFIG = Path("shadowmap.yaml")
 DEFAULT_WORKSPACE = Path("workspace")
 
 
-@dataclass
-class Context:
-    config: ShadowConfig
-    base: Path
-    rewriter: Rewriter
-
-    @classmethod
-    def load(cls, path: Path, agent_safe: bool = False) -> Context:
-        config = load_config(path)
-        if not agent_safe and (marker := agent_session(config.agent.markers)):
-            raise ConfigError(REFUSAL.format(marker))
-        base = path.resolve().parent
-        return cls(
-            config, base, Rewriter(config, PseudonymStore.load(base / ".shadowmap" / "pseudonyms.json"))
-        )
-
-    def guard(self, quiet: bool = False) -> LeakGuard:
-        """`quiet`: the command may run on the agent side, so warnings must not name anything."""
-        guard = LeakGuard(self.config, real_env_values(self.config, self.base))
-        if quiet:
-            return guard
-        if guard.unchecked:
-            typer.echo(
-                f"warning: real values too short to be searched: {', '.join(guard.unchecked)}", err=True
-            )
-        if guard.unscanned:
-            # Printing names is fine here: these commands run on the real side, in the user's terminal.
-            names = ", ".join(guard.unscanned)
-            typer.echo(f"warning: real names too common to be searched in text files: {names}", err=True)
-        return guard
-
-    def query_paths(self) -> dict[str, Path]:
-        out: dict[str, Path] = {}
-        for path in sql_files(self.config, self.base):
-            if path.stem in out:
-                raise ConfigError(f"two query files are named {path.stem!r}")
-            out[path.stem] = path
-        return out
-
-    def queries(self) -> dict[str, str]:
-        return {stem: path.read_text(encoding="utf-8") for stem, path in self.query_paths().items()}
-
-    def queries_within(self, tables: set[TableKey]) -> dict[str, str]:
-        """Queries whose every table is available."""
-        return {
-            name: sql
-            for name, sql in self.queries().items()
-            if all(s.reads <= tables for s in self.rewriter.analyze(sql, "real"))
-        }
-
-    def lineage(self) -> Lineage:
-        return Lineage.build(self.config, self.queries().items(), self.rewriter)
-
-    def scope(self, workspace: Path) -> ShadowConfig:
-        """Mapping restricted to the tables the workspace was generated with (it may be a slice)."""
-        try:
-            data = json.loads((workspace / MANIFEST).read_text(encoding="utf-8"))
-            names = {t["table"] for t in data["tables"]}
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            raise ConfigError(f"{workspace} has no valid manifest, run `shadowmap generate` first") from e
-        return self.config.subset(
-            {k for k, (s, t) in self.config.tables.items() if f"{s.fake}.{t.fake}" in names}
-        )
-
-
-MARKERS_VARIABLE = "SHADOWMAP_AGENT_MARKERS"
-REFUSAL = (
-    "this command reads the real side and an agent session is detected ({}). "
-    "Run it yourself in a terminal outside the agent."
-)
-
-
-def agent_session(markers: list[str] | tuple[str, ...] = ()) -> str | None:
-    """Name of the first marker variable present: markers come from the config and SHADOWMAP_AGENT_MARKERS."""
-    names = [*markers, *os.environ.get(MARKERS_VARIABLE, "").replace(",", " ").split()]
-    return next((n for n in names if n in os.environ), None)
-
-
 def command(
     *args: Any, real_side: bool = True, **kwargs: Any
 ) -> Callable[[Callable[..., None]], Callable[..., None]]:
@@ -186,6 +103,12 @@ def command(
     return wrap
 
 
+def _warn(guard: LeakGuard) -> None:
+    # Printing names is fine here: these commands run on the real side, in the user's terminal.
+    for line in guard_warnings(guard):
+        typer.echo(f"warning: {line}", err=True)
+
+
 def _read(source: str) -> str:
     return sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
 
@@ -196,13 +119,6 @@ def _write(text: str, out: Path | None) -> None:
     else:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
-
-
-def _database(workspace: Path) -> Path:
-    path = workspace / DATABASE
-    if not path.is_file():
-        raise ConfigError(f"{path} not found, run `shadowmap generate` first")
-    return path
 
 
 @command()
@@ -237,20 +153,11 @@ def generate(
 ) -> None:
     """Build the agent workspace: mock env, synthetic DuckDB and rewritten queries."""
     ctx = Context.load(config)
-    queries, scope = ctx.queries(), ctx.config
-    if table:
-        part = Lineage.build(ctx.config, queries.items(), ctx.rewriter).slice(table, depth)
-        scope = ctx.config.subset(part.tables)
-        queries = ctx.queries_within(part.tables)
-    # The guard and the rewriter keep the full vocabulary, even when the workspace is a slice.
-    guard = ctx.guard()
-    counts = build_workspace(scope, out, ctx.base, guard.real_values, queries, ctx.rewriter, guard, force)
-    ctx.rewriter.store.save()
-    paths = ctx.query_paths()
-    save_baseline(ctx.base, out, {stem: paths[stem] for stem in queries}, ctx.rewriter)
+    _warn(ctx.guard())
+    counts, files = ctx.generate(out, table, depth, force)
     for name, n in counts.items():
         typer.echo(f"{name}: {n} rows")
-    typer.echo(f"{len(queries)} query file(s), leak scan passed, workspace ready: {out}")
+    typer.echo(f"{files} query file(s), leak scan passed, workspace ready: {out}")
 
 
 @command()
@@ -263,17 +170,10 @@ def rewrite(
     ctx = Context.load(config)
     text = ctx.rewriter.forward(_read(source))
     guard = ctx.guard()
+    _warn(guard)
     guard.enforce(guard.scan_text(text, "rewritten SQL"))
     ctx.rewriter.store.save()
     _write(text, out)
-
-
-def _reason(error: Exception) -> str:
-    """Category of a failure that names nothing real: safe to share."""
-    kind = type(error).__name__
-    if isinstance(error, UnknownIdentifierError) and str(error).startswith("function "):
-        return f"{kind} (function)"
-    return kind
 
 
 @command()
@@ -286,23 +186,14 @@ def coverage(
 ) -> None:
     """Try to translate every real query. The default output holds counts only, safe to share."""
     ctx = Context.load(config)
-    paths = sources or list(ctx.query_paths().values())
-    reasons: dict[str, int] = {}
-    failures: list[tuple[Path, str]] = []
-    for path in paths:
-        try:
-            ctx.rewriter.forward(path.read_text(encoding="utf-8"))
-        except Exception as e:  # noqa: BLE001 - any failure is counted, none stops the run
-            reason = _reason(e)
-            reasons[reason] = reasons.get(reason, 0) + 1
-            failures.append((path, f"{reason}: {e}"))
-    typer.echo(f"{len(paths) - len(failures)}/{len(paths)} file(s) translated")
-    for reason, count in sorted(reasons.items(), key=lambda r: -r[1]):
-        typer.echo(f"  {count:>4}  {reason}")
+    result = ctx.coverage(sources or None)
+    typer.echo(f"{result.total - len(result.failures)}/{result.total} file(s) translated")
+    for kind, count in result.kinds:
+        typer.echo(f"  {count:>4}  {kind}")
     if details:
-        for path, message in failures:
-            typer.echo(f"\n{path}\n  {message}", err=True)
-    if failures:
+        for f in result.failures:
+            typer.echo(f"\n{f.path}\n  {f.kind}: {f.message}", err=True)
+    if result.failures:
         raise typer.Exit(1)
 
 
@@ -349,6 +240,7 @@ def slice_(
     )
     if not real:
         guard = ctx.guard()
+        _warn(guard)
         guard.enforce(guard.scan_text(text, "slice"))
         ctx.rewriter.store.save()
     _write(text.rstrip("\n") + "\n", None)
@@ -375,13 +267,13 @@ def validate(
 ) -> None:
     """Shadow check: scan the workspace, then check the tables, or the given mock queries."""
     ctx = Context.load(config, agent_safe=True)
-    guard = ctx.guard(quiet=True)
+    guard = ctx.guard()
     guard.enforce(guard.scan_tree(workspace))
     if contract and len(sources or []) != 1:
         raise ConfigError("--contract needs exactly one query")
     reports = []
     scope = ctx.scope(workspace)
-    with open_sandbox(_database(workspace), scope) as con:
+    with open_sandbox(database(workspace), scope) as con:
         if not sources:
             reports.append(check_tables(con, scope))
         known = {c.name for c in ctx.config.contracts}
@@ -403,10 +295,11 @@ def replay(
     """Dry-run replay: shadow check, translation and gates. Prints the real SQL, executes nothing."""
     ctx = Context.load(config)
     guard = ctx.guard()
+    _warn(guard)
     guard.enforce(guard.scan_tree(workspace))
     rule = ctx.config.contract(contract) if contract else None
     scope = ctx.scope(workspace)
-    with open_sandbox(_database(workspace), scope) as con:
+    with open_sandbox(database(workspace), scope) as con:
         request = prepare(con, scope, ctx.rewriter, _read(source), rule)
     typer.echo(request.report.to_text(), err=True, nl=False)
     if not request.report.ok:
@@ -425,6 +318,7 @@ def env_wrap(
     """Run a command in the workspace with mock variables only. Not a filesystem sandbox."""
     ctx = Context.load(config)
     guard = ctx.guard()
+    _warn(guard)
     guard.enforce(guard.scan_tree(workspace))
     env = wrapped_env(ctx.config, guard.real_values)
     raise typer.Exit(subprocess.run(argv, cwd=workspace, env=env, check=False).returncode)
@@ -442,19 +336,10 @@ def sandbox(
     """Run a command that only sees the workspace: no home, no private files, no network."""
     ctx = Context.load(config)
     guard = ctx.guard()
+    _warn(guard)
     guard.enforce(guard.scan_tree(workspace))
     env = wrapped_env(ctx.config, guard.real_values)
     raise typer.Exit(run_sandboxed(sandbox_command(argv, workspace, ctx.base, env, ro or (), rw or (), net)))
-
-
-def _review_items(ctx: Context, workspace: Path, quiet: bool = False) -> list:
-    guard = ctx.guard(quiet)
-    guard.enforce(guard.scan_tree(workspace))
-    scope = ctx.scope(workspace)
-    paths = list(ctx.query_paths().values())
-    new_dir = paths[0].parent if paths else ctx.base / "sql"
-    with open_sandbox(_database(workspace), scope) as con:
-        return review(scope, ctx.rewriter, con, workspace, ctx.base, new_dir)
 
 
 @command("review")
@@ -466,7 +351,8 @@ def review_(
 ) -> None:
     """Review the agent's work: changed files, checks, real translation and diff. The output is private."""
     ctx = Context.load(config)
-    items = _review_items(ctx, workspace)
+    _warn(ctx.guard())
+    items = ctx.review(workspace)
     changed = [i for i in items if i.status != "unchanged"]
     typer.echo(f"{len(items)} file(s): {len(changed)} changed")
     failed = False
@@ -484,11 +370,7 @@ def review_(
         typer.echo(item.diff or "   (no difference with the real file)")
         failed |= not item.applicable
         if apply and item.applicable and item.diff and (yes or typer.confirm(f"write {item.target}?")):
-            assert item.target is not None
-            item.target.parent.mkdir(parents=True, exist_ok=True)
-            item.target.write_text(item.real_sql, encoding="utf-8")
-            mark_applied(ctx.base, workspace, item)
-            typer.echo(f"   written: {item.target}")
+            typer.echo(f"   written: {ctx.apply(workspace, item)}")
     if failed:
         raise typer.Exit(1)
 
@@ -503,9 +385,7 @@ def gui(
     from .gui import Gui
 
     Context.load(config)  # fails early on an invalid mapping or under an agent
-    page = Gui(
-        config, workspace, config.resolve().parent, lambda: _review_items(Context.load(config), workspace)
-    )
+    page = Gui(config, workspace)
     server = page.server(port)
     typer.echo(f"http://127.0.0.1:{server.server_address[1]}/?t={page.token}")
     typer.echo("Open this address in your browser. Ctrl+C stops the server.", err=True)
@@ -530,6 +410,7 @@ def agent(
     """Run a coding agent that sees only the workspace, its own home, and the model API."""
     ctx = Context.load(config)
     guard = ctx.guard()
+    _warn(guard)
     guard.enforce(guard.scan_tree(workspace))
     program = shutil.which(argv[0])
     if program is None:
@@ -585,10 +466,10 @@ def agent_home(workspace: Path) -> Path:
 def serve_mcp(config: ConfigOpt = DEFAULT_CONFIG, workspace: WorkspaceOpt = DEFAULT_WORKSPACE) -> None:
     """Serve agent-safe tools over MCP (stdio)."""
     ctx = Context.load(config, agent_safe=True)
-    guard = ctx.guard(quiet=True)
+    guard = ctx.guard()
     scope = ctx.scope(workspace)
     lineage = Lineage.build(scope, ctx.queries_within(set(scope.tables)).items(), ctx.rewriter)
-    server = McpServer(scope, _database(workspace), ctx.rewriter, lineage, guard)
+    server = McpServer(scope, database(workspace), ctx.rewriter, lineage, guard)
     server.serve(sys.stdin, sys.stdout)
 
 
