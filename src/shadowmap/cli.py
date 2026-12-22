@@ -25,7 +25,7 @@ from .config import ShadowConfig, TableKey, load_config, sql_files
 from .contracts import Report, check_query, check_tables
 from .ddl_import import draft_mapping
 from .env_guard import LeakGuard, real_env_values, wrapped_env
-from .errors import ConfigError, ShadowmapError
+from .errors import ConfigError, ShadowmapError, UnknownIdentifierError
 from .lineage import Lineage
 from .mcp_server import McpServer
 from .proxy import AllowlistProxy
@@ -266,6 +266,44 @@ def rewrite(
     guard.enforce(guard.scan_text(text, "rewritten SQL"))
     ctx.rewriter.store.save()
     _write(text, out)
+
+
+def _reason(error: Exception) -> str:
+    """Category of a failure that names nothing real: safe to share."""
+    kind = type(error).__name__
+    if isinstance(error, UnknownIdentifierError) and str(error).startswith("function "):
+        return f"{kind} (function)"
+    return kind
+
+
+@command()
+def coverage(
+    sources: Annotated[list[Path] | None, typer.Argument(help="Real SQL files; default: `queries`")] = None,
+    config: ConfigOpt = DEFAULT_CONFIG,
+    details: Annotated[
+        bool, typer.Option("--details", help="Also print each failing file and message (private)")
+    ] = False,
+) -> None:
+    """Try to translate every real query. The default output holds counts only, safe to share."""
+    ctx = Context.load(config)
+    paths = sources or list(ctx.query_paths().values())
+    reasons: dict[str, int] = {}
+    failures: list[tuple[Path, str]] = []
+    for path in paths:
+        try:
+            ctx.rewriter.forward(path.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 - any failure is counted, none stops the run
+            reason = _reason(e)
+            reasons[reason] = reasons.get(reason, 0) + 1
+            failures.append((path, f"{reason}: {e}"))
+    typer.echo(f"{len(paths) - len(failures)}/{len(paths)} file(s) translated")
+    for reason, count in sorted(reasons.items(), key=lambda r: -r[1]):
+        typer.echo(f"  {count:>4}  {reason}")
+    if details:
+        for path, message in failures:
+            typer.echo(f"\n{path}\n  {message}", err=True)
+    if failures:
+        raise typer.Exit(1)
 
 
 @command()

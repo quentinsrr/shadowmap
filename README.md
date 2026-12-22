@@ -55,6 +55,7 @@ every section of the file.
 | `generate` | build the workspace, optionally a slice (`--table`, `--depth`) | yes |
 | `rewrite` | real SQL to mock SQL | yes |
 | `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
+| `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
 | `gui` | local web page (127.0.0.1, random token, Host check): review and apply, rename fake names with warnings when one repeats the real name; comments in the mapping are kept | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |

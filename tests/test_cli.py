@@ -197,3 +197,15 @@ def test_mcp(project):
         -32700,
     )
     assert "tbl_" not in out.getvalue()
+
+
+def test_coverage_counts_without_names(project):
+    (project / "private" / "sql" / "odd.sql").write_text(
+        "SELECT secret_fn(courriel) FROM boutique_prod.tbl_clients"
+    )
+    result = runner.invoke(app, ["coverage"])
+    assert result.exit_code == 1
+    assert "3/4 file(s) translated" in result.stdout and "UnknownIdentifierError (function)" in result.stdout
+    assert "secret_fn" not in result.stdout and "odd" not in result.stdout
+    result = runner.invoke(app, ["coverage", "--details"])
+    assert "secret_fn" in result.output
