@@ -21,6 +21,10 @@ class AmbiguousIdentifierError(ShadowmapError):
     """An identifier matches several declared objects."""
 
 
+class NotGeneratedError(ConfigError):
+    """The workspace does not exist yet."""
+
+
 class UnsupportedSQLError(ShadowmapError):
     """The statement uses a construct that cannot be translated safely."""
 

@@ -1,5 +1,6 @@
 import http.client
 import json
+import shutil
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -294,3 +295,10 @@ def test_doctor_endpoint(served):
     call, _, _ = served
     status, checks = call("/api/doctor", name="")
     assert status == 200 and {c["name"] for c in checks} >= {"Python", "Sandbox (bubblewrap)", "socat"}
+
+
+def test_review_before_generate(served):
+    call, ws, _ = served
+    shutil.rmtree(ws)
+    status, data = call("/api/review")
+    assert status == 412 and data["not_generated"]

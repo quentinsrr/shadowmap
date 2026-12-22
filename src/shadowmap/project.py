@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import ShadowConfig, TableKey, load_config, query_sources
 from .env_guard import LeakGuard, real_env_values
-from .errors import ConfigError, UnknownIdentifierError
+from .errors import ConfigError, NotGeneratedError, UnknownIdentifierError
 from .lineage import Lineage
 from .pseudonyms import PseudonymStore
 from .review import FileReview, mark_applied, review, save_baseline
@@ -43,7 +43,7 @@ def guard_warnings(guard: LeakGuard) -> list[str]:
 def database(workspace: Path) -> Path:
     path = workspace / DATABASE
     if not path.is_file():
-        raise ConfigError(f"{path} not found, run `shadowmap generate` first")
+        raise NotGeneratedError(f"{path} not found, run `shadowmap generate` first")
     return path
 
 
@@ -124,7 +124,9 @@ class Context:
             data = json.loads((workspace / MANIFEST).read_text(encoding="utf-8"))
             names = {t["table"] for t in data["tables"]}
         except (OSError, ValueError, KeyError, TypeError) as e:
-            raise ConfigError(f"{workspace} has no valid manifest, run `shadowmap generate` first") from e
+            raise NotGeneratedError(
+                f"{workspace} has no valid manifest, run `shadowmap generate` first"
+            ) from e
         return self.config.subset(
             {k for k, (s, t) in self.config.tables.items() if f"{s.fake}.{t.fake}" in names}
         )

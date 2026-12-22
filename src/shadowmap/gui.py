@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import __version__
 from .doctor import checks as doctor_checks
 from .doctor import in_terminal, shadowmap_argv
-from .errors import ConfigError, ShadowmapError
+from .errors import ConfigError, NotGeneratedError, ShadowmapError
 from .mapping_file import Conflict, MappingFile
 from .project import REFUSAL, Context, agent_session, guard_warnings
 from .projects import Registry, browse, create_project
@@ -407,6 +407,8 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
                 self._json(HTTPStatus.OK, action())
             except Conflict as e:
                 self._json(HTTPStatus.CONFLICT, {"error": str(e)})
+            except NotGeneratedError as e:
+                self._json(HTTPStatus.PRECONDITION_FAILED, {"error": str(e), "not_generated": True})
             except (ShadowmapError, OSError, ValueError, TypeError) as e:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
 

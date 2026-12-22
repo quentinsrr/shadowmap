@@ -493,7 +493,15 @@ async function coverage(box) {
 // ---- review ---------------------------------------------------------------------------------
 let reviewFilter = "changed", reviewSearch = "";
 views.review = async () => {
-  const all = await call("/api/review");
+  let all;
+  try { all = await call("/api/review"); }
+  catch (e) {
+    if (e.status !== 412) throw e;
+    fill(page, head("Review"), el("div", { class: "empty card" }, el("strong", {}, "No workspace yet"),
+      el("p", {}, "Generate the workspace, let the agent work in it, then review its changes here."),
+      el("button", { class: "btn primary", onclick: () => regenerate("", 1) }, "Generate the workspace")));
+    return;
+  }
   const changed = all.filter(i => i.status !== "unchanged");
   const ready = changed.filter(i => i.applicable);
   $("count-review").textContent = changed.length || "";
