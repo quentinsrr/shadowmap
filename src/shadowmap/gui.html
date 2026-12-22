@@ -158,6 +158,8 @@ dialog.wide { min-width: 640px; }
 .steps .done .dot { background: var(--good-bg); color: var(--good); }
 .steps .warn .dot { background: var(--warn-bg); color: var(--warn); }
 .steps .todo .dot { background: var(--accent); color: var(--accent-text); }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--text); }
 @media (max-width: 800px) { .app { grid-template-columns: 1fr; } aside { flex-direction: row; overflow: auto; } aside footer, .brand small { display: none; } .split, .form { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -580,7 +582,7 @@ async function apply(names) {
 
 // ---- mapping --------------------------------------------------------------------------------
 const NAME = /^[a-z_][a-z0-9_]*$/, ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-let mapSearch = "", mapKind = "", mapRisky = false;
+let mapSearch = "", mapKind = "", mapRisky = false, mapSchema = "", mapDb = "", mapSort = { key: "", dir: 1 };
 views.mapping = async () => {
   const data = await call("/api/mapping");
   let version = data.version;
@@ -628,11 +630,20 @@ views.mapping = async () => {
   const render = () => {
     const bad = problems();
     const shown = rows.filter(r => (!mapKind || r.kind === mapKind) && (!mapRisky || warningsOf(r).length)
+      && (!mapSchema || r.schema === mapSchema) && (!mapDb || r.database === mapDb)
       && (!mapSearch || (r.scope + "." + r.real + " " + r.value).toLowerCase().includes(mapSearch)));
+    if (mapSort.key) {
+      const keyOf = {
+        kind: r => r.kind, database: r => r.database, schema: r => r.schema,
+        real: r => (r.kind === "column" || r.kind === "table" ? r.scope + "." : "") + r.real,
+        fake: r => r.value, check: r => (problems().get(r) ? "0" : warningsOf(r).length ? "1" : "2") + r.real,
+      }[mapSort.key];
+      shown.sort((a, b) => mapSort.dir * keyOf(a).localeCompare(keyOf(b), undefined, { sensitivity: "base", numeric: true }));
+    }
     fill(tbody, ...shown.map(r => {
       const input = el("input", { type: "text", value: r.value, spellcheck: "false", autocomplete: "off", "aria-label": `fake name of ${r.real}` });
       const note = el("td");
-      const tr = el("tr", {}, el("td", {}, badge(r.kind)), el("td", { class: "mono" }, r.kind === "column" || r.kind === "table" ? el("span", { class: "muted" }, r.scope + ".") : null, r.real),
+      const tr = el("tr", {}, el("td", {}, badge(r.kind)), el("td", {}, r.database ? badge(r.database) : el("span", { class: "muted" }, "—")), el("td", { class: "mono" }, r.kind === "column" || r.kind === "table" ? el("span", { class: "muted" }, r.scope + ".") : null, r.real),
                     el("td", {}, input), note,
                     el("td", {}, el("button", { class: "btn small", title: "Neutral name", onclick: () => { r.value = suggest(r); input.value = r.value; refresh(); } }, "Suggest")));
       const refresh = () => {
@@ -646,7 +657,12 @@ views.mapping = async () => {
       refresh();
       return tr;
     }));
-    if (!shown.length) tbody.append(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No entry matches.")));
+    if (!shown.length) tbody.append(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No entry matches.")));
+    for (const th of thead.querySelectorAll("th[data-sort]")) {
+      const on = th.dataset.sort === mapSort.key;
+      th.setAttribute("aria-sort", on ? (mapSort.dir > 0 ? "ascending" : "descending") : "none");
+      th.querySelector(".arrow").textContent = on ? (mapSort.dir > 0 ? " ▲" : " ▼") : "";
+    }
     update();
   };
   const submit = async () => {
@@ -664,12 +680,28 @@ views.mapping = async () => {
   const kinds = el("select", { "aria-label": "kind", onchange: () => { mapKind = kinds.value; render(); } },
     el("option", { value: "" }, "All kinds"), ["schema", "table", "column", "env", "function"].filter(k => rows.some(r => r.kind === k)).map(k => el("option", { value: k }, k)));
   kinds.value = mapKind;
+  const schemaNames = [...new Set(rows.filter(r => r.schema).map(r => r.schema))];
+  if (mapSchema && !schemaNames.includes(mapSchema)) mapSchema = "";
+  const schemas = el("select", { "aria-label": "schema", onchange: () => { mapSchema = schemas.value; render(); } },
+    el("option", { value: "" }, "All schemas"), schemaNames.map(n => el("option", { value: n }, n)));
+  schemas.value = mapSchema;
+  const dbNames = [...new Set(rows.filter(r => r.database).map(r => r.database))];
+  if (mapDb && !dbNames.includes(mapDb)) mapDb = "";
+  const dbs = el("select", { "aria-label": "database", onchange: () => { mapDb = dbs.value; render(); } },
+    el("option", { value: "" }, "All databases"), dbNames.map(n => el("option", { value: n }, n)));
+  dbs.value = mapDb;
+  const sortable = (key, label) => el("th", { "data-sort": key, class: "sortable", tabindex: 0, onclick: () => {
+    mapSort = mapSort.key === key ? (mapSort.dir > 0 ? { key, dir: -1 } : { key: "", dir: 1 }) : { key, dir: 1 };
+    render();
+  }, onkeydown: e => { if (e.key === "Enter") e.target.click(); } }, label, el("span", { class: "arrow" }));
+  const thead = el("thead", {}, el("tr", {}, sortable("kind", "Kind"), sortable("database", "Database"), sortable("real", "Real name"),
+    sortable("fake", "Fake name"), sortable("check", "Check"), el("th", {}, "")));
   const risky = el("input", { type: "checkbox", checked: mapRisky || undefined, onchange: () => { mapRisky = risky.checked; render(); } });
   fill(page, 
     head("Mapping", `${rows.length} names · fake names are what the agent sees; comments in the file are kept`, counter, revert, save),
-    el("div", { class: "toolbar" }, search, kinds, el("label", { class: "switch" }, risky, "Only names that may reveal the real one")),
+    el("div", { class: "toolbar" }, search, schemas, dbs, kinds, el("label", { class: "switch" }, risky, "Only names that may reveal the real one")),
     el("div", { class: "tablewrap" }, el("table", { class: "data" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Kind"), el("th", {}, "Real name"), el("th", {}, "Fake name"), el("th", {}, "Check"), el("th", {}, ""))), tbody)));
+      thead, tbody)));
   render();
 };
 

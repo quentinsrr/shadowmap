@@ -130,6 +130,8 @@ def test_rename_keeps_comments_rejects_invalid_and_conflicts(served):
     call, _, config = served
     data = call("/api/mapping")[1]
     table = next(r for r in data["rows"] if r["kind"] == "table")
+    assert table["schema"] == "boutique_prod" and table["database"] == "postgres"
+    assert next(r for r in data["rows"] if r["kind"] == "env")["database"] == ""
     before = config.read_text()
     status, err = call(
         "/api/mapping", {"version": data["version"], "changes": [{"path": table["path"], "fake": "Bad Name"}]}

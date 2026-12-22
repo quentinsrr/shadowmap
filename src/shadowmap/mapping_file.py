@@ -98,13 +98,17 @@ class MappingFile:
         doc = yaml.safe_load(text) or {}
         rows: list[dict[str, Any]] = []
 
-        def add(kind: str, where: list[Any], node: dict, scope: str) -> None:
+        default = str(doc.get("real_dialect") or "postgres").lower()
+
+        def add(kind: str, where: list[Any], node: dict, scope: str, schema: Any = None) -> None:
             real, fake = str(node.get("real", "")), str(node.get("fake", ""))
             rows.append(
                 {
                     "kind": kind,
                     "path": where,
                     "scope": scope,
+                    "schema": str(schema.get("real", "")) if schema else "",
+                    "database": str(schema.get("dialect") or default).lower() if schema else "",
                     "real": real,
                     "fake": fake,
                     "warnings": name_warnings(real, fake),
@@ -114,18 +118,20 @@ class MappingFile:
         for i, env in enumerate(doc.get("env") or []):
             add("env", ["env", i], env, "env")
         for i, schema in enumerate(doc.get("schemas") or []):
-            add("schema", ["schemas", i], schema, "schemas")
+            add("schema", ["schemas", i], schema, "schemas", schema)
             for j, table in enumerate(schema.get("tables") or []):
-                add("table", ["schemas", i, "tables", j], table, f"{schema.get('real')}")
+                add("table", ["schemas", i, "tables", j], table, f"{schema.get('real')}", schema)
                 for k, column in enumerate(table.get("columns") or []):
                     where = ["schemas", i, "tables", j, "columns", k]
-                    add("column", where, column, f"{schema.get('real')}.{table.get('real')}")
+                    add("column", where, column, f"{schema.get('real')}.{table.get('real')}", schema)
         for real, fake in (doc.get("functions") or {}).items():
             rows.append(
                 {
                     "kind": "function",
                     "path": ["functions", real],
                     "scope": "functions",
+                    "schema": "",
+                    "database": "",
                     "real": real,
                     "fake": fake,
                     "warnings": name_warnings(real, str(fake)),
