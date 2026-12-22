@@ -18,6 +18,14 @@ def not_in_an_agent(monkeypatch):
     monkeypatch.delenv("SHADOWMAP_AGENT_MARKERS", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def private_user_dirs(tmp_path_factory, monkeypatch):
+    """The project registry and the page server state never touch the user's real directories."""
+    home = tmp_path_factory.mktemp("user")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "state"))
+
+
 @pytest.fixture
 def config() -> ShadowConfig:
     return load_config(EXAMPLE / "shadowmap.yaml")

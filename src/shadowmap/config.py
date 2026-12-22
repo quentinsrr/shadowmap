@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import glob
+import os
 import re
 from collections import defaultdict
 from functools import cached_property, lru_cache
@@ -14,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from .dialects import sqlglot_name
 from .errors import ConfigError
 
 SAFE_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -29,6 +32,17 @@ TYPE_FAMILIES = {
     "timestamp": {"TIMESTAMP", "TIMESTAMPNTZ", "TIMESTAMPTZ"},
     "uuid": {"UUID"},
 }
+
+
+def known_dialect(name: str) -> str:
+    """A dialect name sqlglot can parse, lowercased."""
+    from sqlglot.dialects.dialect import Dialect
+
+    try:
+        Dialect.get_or_raise(sqlglot_name(name.lower()))
+    except ValueError as e:
+        raise ValueError(f"unknown SQL dialect {name!r}") from e
+    return name.lower()
 
 
 @lru_cache(maxsize=1)
@@ -145,7 +159,25 @@ class Table(Strict):
 class Schema(Strict):
     real: str
     fake: str
+    dialect: str | None = Field(
+        None, description="SQL dialect of the database holding it; default real_dialect"
+    )
     tables: list[Table] = Field(default_factory=list)
+
+    @field_validator("dialect")
+    @classmethod
+    def _known_dialect(cls, value: str | None) -> str | None:
+        return None if value is None else known_dialect(value)
+
+
+class QuerySource(Strict):
+    path: str = Field(description="Glob of real SQL files, relative to the mapping file or absolute")
+    dialect: str | None = Field(None, description="SQL dialect of these files; default real_dialect")
+
+    @field_validator("dialect")
+    @classmethod
+    def _known_dialect(cls, value: str | None) -> str | None:
+        return None if value is None else known_dialect(value)
 
 
 class AgentProfile(Strict):
@@ -182,6 +214,12 @@ class ShadowConfig(Strict):
     version: Literal[1] = 1
     seed: int = Field(description="Mandatory: drives data, mock env values and pseudonyms")
     real_dialect: str = "postgres"
+
+    @field_validator("real_dialect")
+    @classmethod
+    def _known_real_dialect(cls, value: str) -> str:
+        return known_dialect(value)
+
     real_env_file: str | None = None
     env: list[EnvVar] = Field(default_factory=list)
     schemas: list[Schema] = Field(default_factory=list)
@@ -190,11 +228,23 @@ class ShadowConfig(Strict):
     safe_literals: list[str] = Field(default_factory=list, description="Literals the agent may see")
     mask_numbers: bool = Field(True, description="Pseudonymise numbers compared to data (filters, values)")
     allow_terms: list[str] = Field(default_factory=list, description="Real names the text scanner ignores")
-    queries: list[str] = Field(default_factory=list, description="Globs of real SQL files")
+    queries: list[str | QuerySource] = Field(default_factory=list, description="Globs of real SQL files")
     contracts: list[QueryContract] = Field(default_factory=list)
     agent: AgentProfile = Field(default_factory=AgentProfile)
 
     # ---- lookups -------------------------------------------------------------------------------
+    def schema_dialect(self, schema: Schema) -> str:
+        return schema.dialect or self.real_dialect
+
+    @property
+    def dialects(self) -> list[str]:
+        """Every dialect of the project, the default first."""
+        out = [self.real_dialect]
+        for d in [*(s.dialect for s in self.schemas), *(getattr(q, "dialect", None) for q in self.queries)]:
+            if d and d not in out:
+                out.append(d)
+        return out
+
     @cached_property
     def tables(self) -> dict[TableKey, tuple[Schema, Table]]:
         """Tables indexed by their real (schema, table) names, lowercased."""
@@ -379,12 +429,22 @@ def load_config(path: str | Path) -> ShadowConfig:
         raise ConfigError(f"invalid {path}:\n" + "\n".join(lines)) from e
 
 
-def sql_files(config: ShadowConfig, base: Path) -> list[Path]:
-    """Files matched by the `queries` globs, relative to the config directory."""
-    found: set[Path] = set()
-    for pattern in config.queries:
-        matches = {p for p in base.glob(pattern) if p.is_file()}
+def query_sources(config: ShadowConfig, base: Path) -> dict[Path, str]:
+    """Files matched by the `queries` globs, with their dialect. Relative globs start at the config."""
+    found: dict[Path, str] = {}
+    for entry in config.queries:
+        pattern, dialect = (entry, None) if isinstance(entry, str) else (entry.path, entry.dialect)
+        pattern = os.path.expanduser(pattern)
+        root = Path(pattern) if os.path.isabs(pattern) else base / pattern
+        matches = {Path(p).resolve() for p in glob.glob(str(root), recursive=True) if os.path.isfile(p)}
         if not matches:
             raise ConfigError(f"queries pattern {pattern!r} matches no file")
-        found |= matches
-    return sorted(found)
+        for path in matches:
+            chosen = dialect or config.real_dialect
+            if found.setdefault(path, chosen) != chosen:
+                raise ConfigError(f"{path} is matched by two query patterns with different dialects")
+    return dict(sorted(found.items()))
+
+
+def sql_files(config: ShadowConfig, base: Path) -> list[Path]:
+    return list(query_sources(config, base))

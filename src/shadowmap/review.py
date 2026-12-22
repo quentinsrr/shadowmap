@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -62,6 +63,7 @@ class FileReview:
     real_sql: str = ""
     diff: str = ""
     error: str = ""
+    dialect: str = ""  # of the real file
 
     @property
     def applicable(self) -> bool:
@@ -80,7 +82,9 @@ def review(
     workspace: Path,
     private_dir: Path,
     new_dir: Path,
+    dialect_of: Callable[[Path | None, str], str] | None = None,
 ) -> list[FileReview]:
+    """`dialect_of(real path, fake SQL)` picks the dialect of each real file; default: the mapping's."""
     baseline = load_baseline(private_dir, workspace)["files"]
     present = {p.name: p for p in sorted((workspace / "sql").glob("*.sql")) if not p.is_symlink()}
     out: list[FileReview] = []
@@ -104,14 +108,16 @@ def review(
         item.report = check_query(con, config, text, contract, rewriter, name)
         if item.report.ok:
             try:
-                item.real_sql = rewriter.reverse(text)
+                item.dialect = dialect_of(item.target, text) if dialect_of else rewriter.dialect
+                real = rewriter.using(item.dialect)
+                item.real_sql = real.reverse(text)
             except ShadowmapError as e:
                 item.error = str(e)
         if item.real_sql and item.target is not None:
             before = item.target.read_text(encoding="utf-8") if item.target.is_file() else ""
             if before:
                 try:
-                    before = rewriter.normalize(before)
+                    before = rewriter.using(item.dialect).normalize(before)
                 except ShadowmapError:
                     pass
             item.diff = "".join(

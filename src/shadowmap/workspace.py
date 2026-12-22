@@ -73,8 +73,12 @@ def build_workspace(
     rewriter: Rewriter | None = None,
     guard: LeakGuard | None = None,
     force: bool = False,
+    dialects: Mapping[str, str] | None = None,
 ) -> dict[str, int]:
-    """`queries` maps real file stems to real SQL. Returns row counts by fake table."""
+    """`queries` maps real file stems to real SQL, `dialects` stems to their dialect.
+
+    Returns row counts by fake table.
+    """
     _check_destination(out, private_dir, force)
     rewriter = rewriter or Rewriter(config)
     guard = guard or LeakGuard(config, real_values)
@@ -88,7 +92,7 @@ def build_workspace(
         (stage / "sql").mkdir()
         for stem, sql in (queries or {}).items():
             (stage / "sql" / f"{rewriter.file_name(stem)}.sql").write_text(
-                rewriter.forward(sql), encoding="utf-8"
+                rewriter.using((dialects or {}).get(stem)).forward(sql), encoding="utf-8"
             )
         counts = build_database(config, stage / DATABASE)
         guard.enforce(guard.scan_tree(stage))

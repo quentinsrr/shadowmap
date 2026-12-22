@@ -14,12 +14,18 @@ produces on a local DuckDB, then translates it back (`reverse`).
 
 ## Install
 
-Python 3.11+.
+Linux, Python 3.11+. From a clone of this repository:
 
 ```bash
-pip install -e ".[dev]"
-pytest
+./install.sh            # own environment in ~/.local/share/shadowmap, command in ~/.local/bin, menu entry
+./install.sh --uninstall
 ```
+
+Then open **shadowmap** from the applications menu, or run `shadowmap gui`: the page opens in your browser
+and manages every project (create from DDL, add databases, generate, review, rename, settings).
+`shadowmap agent` and `shadowmap sandbox` also need `bubblewrap` and `socat` (`sudo apt install bubblewrap socat`).
+
+For development: `pip install -e ".[dev]"` in a virtual environment, then `pytest`.
 
 ## Demo
 
@@ -44,7 +50,8 @@ shadowmap replay /tmp/shadow-ws/sql/monthly_revenue.sql -w /tmp/shadow-ws --cont
 ```
 
 Use `shadowmap init` to start your own mapping, or draft it from existing DDL:
-`shadowmap init --from-ddl schema.sql` (for instance from `pg_dump --schema-only`), then rename the fake names. [The example](examples/ecommerce/shadowmap.yaml) shows
+`shadowmap init --from-ddl schema.sql` (for instance from `pg_dump --schema-only`), then rename the fake names.
+Add another database, in its own dialect, with `shadowmap import-ddl other.sql --dialect oracle`. [The example](examples/ecommerce/shadowmap.yaml) shows
 every section of the file.
 
 ## Commands
@@ -56,6 +63,8 @@ every section of the file.
 | `rewrite` | real SQL to mock SQL | yes |
 | `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
 | `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
+| `import-ddl` | add the schemas of another database, with its dialect | no |
+| `projects` | list, `add` or `remove` the projects known to this machine (paths only) | no |
 | `gui` | local web page: overview (workspace, leak guard limits, regenerate, query coverage), review and apply (filters, diff, side by side, checks), mapping renames with checks, project settings and interface preferences | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
@@ -78,13 +87,35 @@ MCP client configuration:
 
 ### Local web page
 
-`shadowmap gui -w <workspace>` prints `http://127.0.0.1:<port>/?t=<token>`. Run it in your own terminal: the page shows real names.
+`shadowmap gui` opens `http://127.0.0.1:<port>/?t=<token>` in the browser, or the page already running. Run it
+outside any agent: the page shows real names. With `-c shadowmap.yaml` (or from a folder holding one), that
+mapping is registered and opened. The page lists every project of `~/.config/shadowmap/projects.json`, creates
+new ones from the DDL of one or several databases, and shows the equivalent command line of each operation.
+**Quit** in the page stops the server.
 
 - It listens on 127.0.0.1 only and checks the `Host` header (DNS rebinding).
 - The first visit trades the URL token for an `HttpOnly`, `SameSite=Strict` cookie and drops it from the address bar; API calls also need the token in a header, which another site cannot send.
 - Everything the agent wrote is displayed as text, under a strict Content-Security-Policy.
 - Writes are serialised. A mapping file edited elsewhere since the page loaded is never overwritten (HTTP 409), and every save is validated as a whole before an atomic replace that keeps the YAML comments.
 - Applying files reviews them again first; one file that is no longer ready stops the batch before anything is written.
+
+### Several databases and dialects
+
+One project may span databases of different dialects. Each schema may name its dialect, and each query pattern
+too; the default is `real_dialect`:
+
+```yaml
+real_dialect: postgres
+schemas:
+  - {real: warehouse, fake: dw, tables: [...]}            # postgres
+  - {real: PAIE, fake: payroll, dialect: oracle, tables: [...]}
+queries:
+  - sql/**/*.sql                                          # postgres
+  - {path: /path/to/oracle_jobs/*.sql, dialect: oracle}
+```
+
+Pseudonyms are shared. A real file is translated back in the dialect of its pattern; a new file written by the
+agent goes back in the dialect of the database it reads. A query mixing databases of different dialects is refused.
 
 ## Guarantees
 
@@ -166,7 +197,7 @@ rewriter still translates such names.
 - **Dialects**: conversion relies on sqlglot. Functions without a DuckDB equivalent can fail during
   validation, and undeclared non-standard functions are refused. The round trip is exact on the AST, not on
   layout: formatting and comments are lost, some defaults become explicit, and `:name` parameters come
-  back as `%(name)s` on PostgreSQL. PostgreSQL is the tested dialect.
+  back as `%(name)s` on PostgreSQL. PostgreSQL and Oracle are the tested dialects; the others rely on sqlglot alone.
 - **Case**: names are matched case-insensitively and rendered with the case declared in the mapping.
 - **Masked values change mock results**: `WHERE montant > 1000` runs on the mock as `> 683215407`, so rows and
   contracts measured on the mock no longer reflect the filter. The real query comes back exact. Set
@@ -187,7 +218,7 @@ src/shadowmap/
   pseudonyms.py  resolver.py  rewriter.py    names, scopes, verified translation
   lineage.py  contracts.py  replay.py        analysis and gates
   review.py                                  baseline and review of the agent's work
-  project.py                                 real-side operations shared by the CLI and the web page
+  project.py  projects.py  mapping_file.py    real-side operations, project registry, in-place mapping edits
   gui.py, gui.html                           local web page: server and single-file interface
   synth_db.py  env_guard.py  workspace.py    what the agent receives
   sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used

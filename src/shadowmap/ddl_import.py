@@ -256,13 +256,17 @@ def _names(prefix: str, count: int, taken: set[str], width: int) -> list[str]:
     return out
 
 
-def draft_mapping(sql: str, dialect: str = "postgres", default_schema: str = "public") -> DraftMapping:
+def draft_mapping(
+    sql: str, dialect: str = "postgres", default_schema: str = "public", taken: frozenset[str] = frozenset()
+) -> DraftMapping:
+    """`taken`: fake names already used, when the draft joins an existing mapping."""
     reader = _Reader(dialect, default_schema)
     reader.read(sql)
     if not reader.tables:
         raise ConfigError("no CREATE TABLE found in the DDL")
     notes = reader.notes
     real = {n for t in reader.tables.values() for n in (t.schema, t.name, *t.columns)}
+    real |= taken
     schemas: dict[str, list[_Table]] = {}
     for table in reader.tables.values():
         schemas.setdefault(table.schema, []).append(table)

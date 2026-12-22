@@ -44,9 +44,12 @@ class Lineage:
 
     @classmethod
     def build(
-        cls, config: ShadowConfig, queries: Iterable[tuple[str, str]] = (), rewriter: Rewriter | None = None
+        cls,
+        config: ShadowConfig,
+        queries: Iterable[tuple[str, str] | tuple[str, str, str]] = (),
+        rewriter: Rewriter | None = None,
     ) -> Lineage:
-        """`queries` holds (name, real SQL) pairs."""
+        """`queries` holds (name, real SQL) pairs, or (name, real SQL, dialect) triples."""
         graph = cls(config, rewriter or Rewriter(config))
         for key, (_, table) in config.tables.items():
             for c in table.columns:
@@ -58,12 +61,12 @@ class Lineage:
                     graph.column_edges.add(Edge(source, target, kind))
                     if source[:2] != key:
                         graph.table_edges.add(Edge(source[:2], key, kind))
-        for name, sql in queries:
-            graph.add_sql(name, sql)
+        for name, sql, *dialect in queries:
+            graph.add_sql(name, sql, dialect=dialect[0] if dialect else None)
         return graph
 
-    def add_sql(self, name: str, sql: str, side: Side = "real") -> None:
-        for statement in self.rewriter.analyze(sql, side):
+    def add_sql(self, name: str, sql: str, side: Side = "real", dialect: str | None = None) -> None:
+        for statement in self.rewriter.using(dialect).analyze(sql, side):
             if statement.target:
                 for read in statement.reads - {statement.target}:
                     self.table_edges.add(Edge(read, statement.target, "flow"))

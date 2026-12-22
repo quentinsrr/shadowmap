@@ -209,3 +209,48 @@ def test_coverage_counts_without_names(project):
     assert "secret_fn" not in result.stdout and "odd" not in result.stdout
     result = runner.invoke(app, ["coverage", "--details"])
     assert "secret_fn" in result.output
+
+
+def test_several_dialects_in_one_project(project):
+    private = project / "private"
+    config = private / "shadowmap.yaml"
+    text = config.read_text()
+    text = text.replace(
+        'queries: ["sql/*.sql"]', 'queries: ["sql/*.sql", {path: "oracle/*.sql", dialect: oracle}]'
+    )
+    text = text.replace("  - real: pilotage\n", "  - real: pilotage\n    dialect: oracle\n")
+    config.write_text(text)
+    (private / "oracle").mkdir()
+    (private / "oracle" / "first_clients.sql").write_text(
+        "SELECT NVL(courriel, 'none') AS contact FROM boutique_prod.tbl_clients WHERE ROWNUM <= 5"
+    )
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    assert "4/4" in run("coverage")
+    fake = next(p for p in (ws / "sql").iterdir() if "LIMIT" in p.read_text())
+    fake.write_text(fake.read_text().replace("LIMIT 5", "LIMIT 7"))
+    # a new file that only reads the Oracle schema goes back in Oracle
+    (ws / "sql" / "periods.sql").write_text(
+        "SELECT period, CURRENT_TIMESTAMP AS at FROM reporting.monthly_sales"
+    )
+    out = run("review", "-w", ws)
+    assert "FETCH FIRST 7 ROWS ONLY" in out and "LIMIT 7" not in out
+    assert "SYSTIMESTAMP" in out and "FROM pilotage.ca_mensuel" in out
+    # a file mixing both databases cannot run anywhere
+    (ws / "sql" / "mixed.sql").write_text(
+        "SELECT c.email FROM shop.customers AS c JOIN reporting.monthly_sales AS r ON r.tier = c.tier"
+    )
+    assert "different dialects" in run("review", "-w", ws, code=1)
+
+
+def test_projects_and_import_ddl(project, tmp_path):
+    ddl = tmp_path / "paie.sql"
+    ddl.write_text("CREATE TABLE PAIE.BULLETINS (ID_BULLETIN NUMBER(10) PRIMARY KEY, NET NUMBER(12,2));")
+    assert "added 1 table(s)" in run("import-ddl", ddl, "--dialect", "oracle")
+    assert "already in the mapping" in run("import-ddl", ddl, "--dialect", "oracle", code=2)
+    assert "no project yet" in run("projects")
+    run("projects", "add", "shop")
+    assert "shop" in run("projects")
+    run("projects", "add", "shop", code=2)
+    run("projects", "remove", "shop")
+    assert "no project yet" in run("projects")

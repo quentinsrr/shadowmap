@@ -39,6 +39,22 @@ class Rewriter:
         self.config = config
         self.store = store if store is not None else PseudonymStore()
         self._guard = LeakGuard(config)
+        self._siblings: dict[str, Rewriter] = {config.real_dialect: self}
+
+    @property
+    def dialect(self) -> str:
+        return self.config.real_dialect
+
+    def using(self, dialect: str | None) -> Rewriter:
+        """The same mapping and pseudonyms, for real SQL written in another dialect."""
+        if not dialect:
+            return self
+        key = dialect.lower()
+        if key not in self._siblings:
+            sibling = Rewriter(self.config.model_copy(update={"real_dialect": key}), self.store)
+            sibling._siblings = self._siblings
+            self._siblings[key] = sibling
+        return self._siblings[key]
 
     def _dialect(self, side: Side) -> str:
         return sqlglot_name(self.config.real_dialect) if side == "real" else MOCK_DIALECT

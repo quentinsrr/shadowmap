@@ -1,4 +1,4 @@
-"""Local web interface for the real side: overview, review, mapping and settings.
+"""Local web interface for the real side: projects, overview, review, mapping, sources and settings.
 
 It shows real names, so it runs only on the user's machine:
 - it listens on 127.0.0.1;
@@ -10,13 +10,8 @@ It shows real names, so it runs only on the user's machine:
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
-import os
-import re
 import secrets
-import tempfile
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -26,219 +21,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
-
-import yaml
-from pydantic import ValidationError
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
-from .config import ShadowConfig
 from .errors import ConfigError, ShadowmapError
-from .project import Context, guard_warnings
+from .mapping_file import Conflict, MappingFile
+from .project import REFUSAL, Context, agent_session, guard_warnings
+from .projects import Registry, browse, create_project
 from .review import FileReview, load_baseline
 from .workspace import MANIFEST
 
 MAX_BODY = 1 << 20
 TOKEN_HEADER = "X-Shadowmap-Token"
-DIALECTS = ("postgres", "oracle", "duckdb")
-LISTS = ("queries", "safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts")
-
-
-class Conflict(ShadowmapError):
-    """The mapping file changed since the page read it."""
-
-
-# Words that name a kind of value, not a business: sharing them reveals nothing.
-GENERIC = frozenset(
-    "key url uri dsn date time name code type num count amount total status flag ref label value "
-    "start end created updated".split()
-)
-
-
-def _tokens(name: str) -> set[str]:
-    return {t for t in re.split(r"[^a-z0-9]+", name.lower()) if len(t) >= 3 and t not in GENERIC}
-
-
-def name_warnings(real: str, fake: str) -> list[str]:
-    """Reasons why a fake name may still reveal the real one."""
-    out = []
-    if fake.lower() == real.lower():
-        out.append("same as the real name")
-    elif shared := sorted(_tokens(real) & _tokens(fake)):
-        out.append(f"shares {', '.join(shared)} with the real name")
-    elif len(fake) >= 4 and fake.lower() in real.lower():
-        out.append("contained in the real name")
-    return out
-
-
-def _empty(value: Any) -> bool:
-    return value is None or value == "" or value == [] or value == {}
-
-
-class MappingFile:
-    """The mapping file, edited in place so that comments and layout survive."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.yaml = YAML()
-        self.yaml.preserve_quotes = True
-        self.yaml.width = 4096
-
-    def read(self) -> tuple[str, str]:
-        text = self.path.read_text(encoding="utf-8")
-        return text, hashlib.sha256(text.encode()).hexdigest()[:16]
-
-    def _edit(self, version: str, change: Callable[[Any], None]) -> None:
-        text, current = self.read()
-        if version != current:
-            raise Conflict("the mapping file changed since this page loaded it: reload the page")
-        doc = self.yaml.load(text)
-        change(doc)
-        buffer = io.StringIO()
-        self.yaml.dump(doc, buffer)
-        new = buffer.getvalue()
-        try:
-            ShadowConfig.model_validate(yaml.safe_load(new))
-        except ValidationError as e:
-            raise ConfigError("; ".join(_message(err) for err in e.errors())) from e
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".shadowmap-", suffix=".yaml")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(new)
-            os.chmod(tmp, self.path.stat().st_mode & 0o777)
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-
-    # ---- names ---------------------------------------------------------------------------------
-    def rows(self) -> dict[str, Any]:
-        text, version = self.read()
-        doc = yaml.safe_load(text) or {}
-        rows: list[dict[str, Any]] = []
-
-        def add(kind: str, where: list[Any], node: dict, scope: str) -> None:
-            real, fake = str(node.get("real", "")), str(node.get("fake", ""))
-            rows.append(
-                {
-                    "kind": kind,
-                    "path": where,
-                    "scope": scope,
-                    "real": real,
-                    "fake": fake,
-                    "warnings": name_warnings(real, fake),
-                }
-            )
-
-        for i, env in enumerate(doc.get("env") or []):
-            add("env", ["env", i], env, "env")
-        for i, schema in enumerate(doc.get("schemas") or []):
-            add("schema", ["schemas", i], schema, "schemas")
-            for j, table in enumerate(schema.get("tables") or []):
-                add("table", ["schemas", i, "tables", j], table, f"{schema.get('real')}")
-                for k, column in enumerate(table.get("columns") or []):
-                    where = ["schemas", i, "tables", j, "columns", k]
-                    add("column", where, column, f"{schema.get('real')}.{table.get('real')}")
-        for real, fake in (doc.get("functions") or {}).items():
-            rows.append(
-                {
-                    "kind": "function",
-                    "path": ["functions", real],
-                    "scope": "functions",
-                    "real": real,
-                    "fake": fake,
-                    "warnings": name_warnings(real, str(fake)),
-                }
-            )
-        return {"version": version, "rows": rows, "generic": sorted(GENERIC)}
-
-    def rename(self, changes: list[dict[str, Any]], version: str) -> int:
-        """Apply `[{path, fake}]`, validate the whole mapping, then replace the file atomically."""
-
-        def change(doc: Any) -> None:
-            for item in changes:
-                path, fake = item.get("path"), item.get("fake")
-                if not isinstance(path, list) or not path or not isinstance(fake, str):
-                    raise ConfigError(f"invalid change {item!r}")
-                node = doc
-                try:
-                    for step in path[:-1] if path[0] == "functions" else path:
-                        node = node[step]
-                except (KeyError, IndexError, TypeError) as e:
-                    raise ConfigError(f"no mapping entry at {path!r}") from e
-                if path[0] == "functions":
-                    if path[-1] not in node:
-                        raise ConfigError(f"no mapping entry at {path!r}")
-                    node[path[-1]] = fake
-                elif isinstance(node, dict) and "fake" in node:
-                    node["fake"] = fake
-                else:
-                    raise ConfigError(f"no mapping entry at {path!r}")
-
-        self._edit(version, change)
-        return len(changes)
-
-    # ---- settings ------------------------------------------------------------------------------
-    def settings(self) -> dict[str, Any]:
-        text, version = self.read()
-        config = ShadowConfig.model_validate(yaml.safe_load(text))
-        return {
-            "version": version,
-            "seed": config.seed,
-            "dialects": sorted({*DIALECTS, config.real_dialect}),
-            "values": {
-                "real_dialect": config.real_dialect,
-                "mask_numbers": config.mask_numbers,
-                "real_env_file": config.real_env_file or "",
-                "queries": config.queries,
-                "safe_identifiers": config.safe_identifiers,
-                "safe_literals": config.safe_literals,
-                "allow_terms": config.allow_terms,
-                "agent.markers": config.agent.markers,
-                "agent.hosts": config.agent.hosts,
-                "agent.env": config.agent.env,
-            },
-        }
-
-    def save_settings(self, values: dict[str, Any], version: str) -> None:
-        known = {"real_dialect", "mask_numbers", "real_env_file", "agent.env", *LISTS}
-        if unknown := set(values) - known:
-            raise ConfigError(f"unknown setting(s): {', '.join(sorted(unknown))}")
-        defaults = {"real_dialect": "postgres", "mask_numbers": True}
-
-        def change(doc: Any) -> None:
-            for key, value in values.items():
-                if key in LISTS and not (
-                    isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
-                ):
-                    raise ConfigError(f"{key} must be a list of non-empty texts")
-                if key == "agent.env" and not (
-                    isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
-                ):
-                    raise ConfigError("agent.env must map names to texts")
-                parent, name = doc, key
-                if key.startswith("agent."):
-                    name = key.split(".", 1)[1]
-                    if "agent" not in doc:
-                        if _empty(value):
-                            continue
-                        doc["agent"] = CommentedMap()
-                    parent = doc["agent"]
-                if _empty(value) or (name not in parent and defaults.get(key) == value):
-                    parent.pop(name, None)
-                else:
-                    parent[name] = value
-            if "agent" in doc and not doc["agent"]:
-                del doc["agent"]
-
-        self._edit(version, change)
-
-
-def _message(error: Any) -> str:
-    where = ".".join(str(p) for p in error.get("loc", ()))
-    return f"{where}: {error['msg']}" if where else str(error["msg"])
+PROJECT_HEADER = "X-Shadowmap-Project"
 
 
 def _item(item: FileReview, workspace: Path) -> dict[str, Any]:
@@ -255,6 +50,7 @@ def _item(item: FileReview, workspace: Path) -> dict[str, Any]:
         "real_sql": item.real_sql,
         "diff": item.diff,
         "applicable": item.applicable and bool(item.diff),
+        "dialect": item.dialect,
     }
 
 
@@ -262,15 +58,14 @@ def _time(path: Path) -> str:
     return datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
 
 
-class Gui:
-    """Each request loads the mapping again: it may change while the page is open."""
+class ProjectView:
+    """One registered project. Each request loads the mapping again: it may change while the page is open."""
 
-    def __init__(self, mapping: Path, workspace: Path, token: str | None = None) -> None:
+    def __init__(self, mapping: Path, workspace: Path, lock: threading.Lock) -> None:
         self.mapping_path = mapping.resolve()
         self.workspace = workspace.resolve()
         self.mapping = MappingFile(self.mapping_path)
-        self.token = token or secrets.token_urlsafe(24)
-        self.lock = threading.Lock()
+        self.lock = lock
 
     def context(self) -> Context:
         return Context.load(self.mapping_path)
@@ -294,18 +89,27 @@ class Gui:
                 workspace["files"] = None
         names = self.mapping.rows()["rows"]
         config = ctx.config
+        try:
+            queries: int | str = len(ctx.query_paths())
+        except ConfigError as e:
+            queries = str(e)
+        databases: dict[str, int] = {}
+        for schema in config.schemas:
+            dialect = config.schema_dialect(schema)
+            databases[dialect] = databases.get(dialect, 0) + len(schema.tables)
         return {
             "version": __version__,
             "mapping": {
                 "path": str(self.mapping_path),
                 "modified_at": _time(self.mapping_path),
                 "dialect": config.real_dialect,
+                "databases": databases,
                 "schemas": len(config.schemas),
                 "tables": len(config.tables),
                 "columns": sum(len(t.columns) for _, t in config.tables.values()),
                 "env": len(config.env),
                 "risky": sum(1 for r in names if r["warnings"]),
-                "queries": len(ctx.query_paths()),
+                "queries": queries,
             },
             "fake_tables": sorted(t.fake for _, t in config.tables.values()),
             "workspace": workspace,
@@ -364,9 +168,76 @@ class Gui:
             self.mapping.save_settings(values, version)
         return {"saved": True}
 
+    def import_ddl(self, data: dict[str, Any]) -> dict[str, Any]:
+        ddl = Path(str(data.get("ddl", ""))).expanduser()
+        if not ddl.is_file():
+            raise ConfigError(f"DDL file {ddl} does not exist")
+        with self.lock:
+            tables, notes = self.mapping.import_ddl(
+                ddl.read_text(encoding="utf-8"),
+                str(data.get("dialect") or "postgres"),
+                str(data.get("default_schema") or "public"),
+                str(data.get("version", "")),
+            )
+        return {"tables": tables, "notes": notes}
+
+
+class Gui:
+    """Every project of the registry, served on one local port."""
+
+    def __init__(self, registry: Registry | None = None, token: str | None = None) -> None:
+        self.registry = registry or Registry()
+        self.token = token or secrets.token_urlsafe(24)
+        self.lock = threading.Lock()
+        self.stop: Callable[[], None] | None = None
+
+    def project(self, name: str) -> ProjectView:
+        if not name:
+            raise ConfigError("no project selected")
+        project = self.registry.get(name)
+        if agent := agent_session():
+            raise ConfigError(REFUSAL.format(agent))
+        return ProjectView(Path(project.config), Path(project.workspace), self.lock)
+
+    def projects(self) -> list[dict[str, Any]]:
+        return [p.to_dict() for p in self.registry.load()]
+
+    def add(self, data: dict[str, Any]) -> dict[str, Any]:
+        config = Path(str(data.get("config", ""))).expanduser()
+        workspace = str(data.get("workspace") or "").strip()
+        with self.lock:
+            project = self.registry.add(
+                str(data.get("name", "")),
+                config,
+                Path(workspace) if workspace else config.parent / "workspace",
+            )
+        return project.to_dict()
+
+    def create(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            project, notes = create_project(
+                self.registry,
+                str(data.get("name", "")),
+                Path(str(data.get("directory", ""))),
+                [dict(d) for d in data.get("databases", [])],
+                [dict(q) for q in data.get("queries", [])],
+            )
+        return {"project": project.to_dict(), "notes": notes}
+
+    def remove(self, name: str) -> dict[str, Any]:
+        with self.lock:
+            self.registry.remove(name)
+        return {"removed": name}
+
+    def shutdown(self) -> dict[str, Any]:
+        if self.stop:
+            threading.Thread(target=self.stop, daemon=True).start()
+        return {"stopping": True}
+
     def server(self, port: int = 0) -> ThreadingHTTPServer:
         server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self))
         server.daemon_threads = True
+        self.stop = server.shutdown
         return server
 
 
@@ -374,24 +245,33 @@ PAGE = resources.files("shadowmap").joinpath("gui.html")
 
 
 def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
-    def body_of(data: dict[str, Any]) -> Callable[[], Any]:
-        routes: dict[str, Callable[[], Any]] = {
-            "/api/apply": lambda: {"written": gui.apply([str(n) for n in data.get("names", [])])},
-            "/api/generate": lambda: gui.generate(data.get("table"), int(data.get("depth", 1))),
-            "/api/coverage": gui.coverage,
-            "/api/mapping": lambda: gui.rename(list(data.get("changes", [])), str(data.get("version", ""))),
-            "/api/settings": lambda: gui.save_settings(
-                dict(data.get("values", {})), str(data.get("version", ""))
-            ),
+    def get_routes(
+        project: Callable[[], ProjectView], query: dict[str, list[str]]
+    ) -> dict[str, Callable[[], Any]]:
+        arg = lambda key: (query.get(key) or [""])[0]  # noqa: E731
+        return {
+            "/api/projects": gui.projects,
+            "/api/fs": lambda: browse(arg("path"), arg("show") or "all"),
+            "/api/status": lambda: project().status(),
+            "/api/review": lambda: project().review(),
+            "/api/mapping": lambda: project().mapping.rows(),
+            "/api/settings": lambda: project().mapping.settings(),
         }
-        return routes  # type: ignore[return-value]
 
-    get_routes: dict[str, Callable[[], Any]] = {
-        "/api/status": gui.status,
-        "/api/review": gui.review,
-        "/api/mapping": gui.mapping.rows,
-        "/api/settings": gui.mapping.settings,
-    }
+    def post_routes(project: Callable[[], ProjectView], data: dict[str, Any]) -> dict[str, Callable[[], Any]]:
+        version = str(data.get("version", ""))
+        return {
+            "/api/projects/add": lambda: gui.add(data),
+            "/api/projects/create": lambda: gui.create(data),
+            "/api/projects/remove": lambda: gui.remove(str(data.get("name", ""))),
+            "/api/shutdown": gui.shutdown,
+            "/api/apply": lambda: {"written": project().apply([str(n) for n in data.get("names", [])])},
+            "/api/generate": lambda: project().generate(data.get("table"), int(data.get("depth", 1))),
+            "/api/coverage": lambda: project().coverage(),
+            "/api/mapping": lambda: project().rename(list(data.get("changes", [])), version),
+            "/api/settings": lambda: project().save_settings(dict(data.get("values", {})), version),
+            "/api/databases/import": lambda: project().import_ddl(data),
+        }
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "shadowmap"
@@ -447,6 +327,9 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
+        def _project(self) -> ProjectView:
+            return gui.project(unquote(self.headers.get(PROJECT_HEADER) or ""))
+
         def _run(self, action: Callable[[], Any]) -> None:
             try:
                 self._json(HTTPStatus.OK, action())
@@ -475,10 +358,12 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
                 page = PAGE.read_text(encoding="utf-8")
                 page = page.replace("{nonce}", nonce).replace("{token}", json.dumps(gui.token))
                 self._send(HTTPStatus.OK, page.encode(), "text/html; charset=utf-8", nonce)
-            elif route in get_routes:
-                self._run(get_routes[route])
             else:
-                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                routes = get_routes(self._project, parse_qs(url.query))
+                if route in routes:
+                    self._run(routes[route])
+                else:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._allowed():
@@ -500,7 +385,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
                 return
-            routes = body_of(data)
+            routes = post_routes(self._project, data)
             route = urlsplit(self.path).path
             if route in routes:
                 self._run(routes[route])

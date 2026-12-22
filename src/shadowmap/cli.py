@@ -26,7 +26,7 @@ from .env_guard import LeakGuard, wrapped_env
 from .errors import ConfigError, ShadowmapError
 from .lineage import Lineage
 from .mcp_server import McpServer
-from .project import REFUSAL, Context, agent_session, database, guard_warnings
+from .project import REFUSAL, Context, agent_session, database, guard_warnings, query_sources_dialect
 from .proxy import AllowlistProxy
 from .replay import DryRunReplayExecutor, prepare
 from .sandbox import run_sandboxed, sandbox_command
@@ -72,6 +72,9 @@ class Format(str, Enum):  # noqa: UP042
 
 ConfigOpt = Annotated[Path, typer.Option("--config", "-c", help="Private mapping file")]
 WorkspaceOpt = Annotated[Path, typer.Option("--workspace", "-w", help="Agent workspace")]
+DialectOpt = Annotated[
+    str | None, typer.Option(help="SQL dialect of the real SQL; default: from `queries` or the tables read")
+]
 DEFAULT_CONFIG = Path("shadowmap.yaml")
 DEFAULT_WORKSPACE = Path("workspace")
 
@@ -165,10 +168,13 @@ def rewrite(
     source: Annotated[str, typer.Argument(help="Real SQL file, or - for stdin")],
     config: ConfigOpt = DEFAULT_CONFIG,
     out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
+    dialect: DialectOpt = None,
 ) -> None:
     """Translate real SQL to mock SQL (forward)."""
     ctx = Context.load(config)
-    text = ctx.rewriter.forward(_read(source))
+    if dialect is None and source != "-":
+        dialect = query_sources_dialect(ctx, Path(source))
+    text = ctx.rewriter.using(dialect).forward(_read(source))
     guard = ctx.guard()
     _warn(guard)
     guard.enforce(guard.scan_text(text, "rewritten SQL"))
@@ -203,12 +209,17 @@ def reverse(
     config: ConfigOpt = DEFAULT_CONFIG,
     out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
     against: Annotated[Path | None, typer.Option(help="Real SQL file: print a unified diff instead")] = None,
+    dialect: DialectOpt = None,
 ) -> None:
     """Translate mock SQL back to real SQL. The output is private."""
     ctx = Context.load(config)
-    text = ctx.rewriter.reverse(_read(source))
+    sql = _read(source)
+    if dialect is None:
+        dialect = ctx.dialect_for(against, sql)
+    rewriter = ctx.rewriter.using(dialect)
+    text = rewriter.reverse(sql)
     if against:
-        before = ctx.rewriter.normalize(against.read_text(encoding="utf-8"))
+        before = rewriter.normalize(against.read_text(encoding="utf-8"))
         lines = difflib.unified_diff(
             before.splitlines(keepends=True), text.splitlines(keepends=True), str(against), "agent"
         )
@@ -375,26 +386,150 @@ def review_(
         raise typer.Exit(1)
 
 
+def _state_dir() -> Path:
+    path = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "shadowmap"
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return path
+
+
+def _running_gui() -> tuple[int, str] | None:
+    """Port and token of a page server already running for this user, if it still answers."""
+    import http.client
+
+    state = _state_dir() / "gui.json"
+    try:
+        data = json.loads(state.read_text(encoding="utf-8"))
+        port, token = int(data["port"]), str(data["token"])
+        con = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        con.request("GET", "/api/projects", headers={"X-Shadowmap-Token": token})
+        if con.getresponse().status == 200:
+            return port, token
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    state.unlink(missing_ok=True)
+    return None
+
+
 @command()
 def gui(
-    config: ConfigOpt = DEFAULT_CONFIG,
-    workspace: WorkspaceOpt = DEFAULT_WORKSPACE,
+    config: Annotated[
+        Path | None, typer.Option("--config", "-c", help="Mapping to open (registered if new)")
+    ] = None,
+    workspace: Annotated[Path | None, typer.Option("--workspace", "-w", help="Its agent workspace")] = None,
     port: Annotated[int, typer.Option(help="Local port, 0 picks a free one")] = 0,
+    browser: Annotated[bool, typer.Option("--browser/--no-browser", help="Open the page")] = True,
 ) -> None:
-    """Local web page to review and apply the agent's work, and to rename the mapping. Shows real names."""
-    from .gui import Gui
+    """Local web page to manage every project: create, generate, review, rename. Shows real names."""
+    import webbrowser
+    from urllib.parse import quote
 
-    Context.load(config)  # fails early on an invalid mapping or under an agent
-    page = Gui(config, workspace)
+    from .gui import Gui
+    from .projects import Registry
+
+    registry = Registry()
+    if config is None and DEFAULT_CONFIG.is_file():
+        config = DEFAULT_CONFIG
+    fragment = ""
+    if config is not None:
+        Context.load(config)  # fails early on an invalid mapping
+        project = registry.ensure(config, workspace or config.resolve().parent / DEFAULT_WORKSPACE)
+        fragment = f"#project={quote(project.name)}"
+    if running := _running_gui():
+        url = f"http://127.0.0.1:{running[0]}/?t={running[1]}{fragment}"
+        typer.echo(url)
+        typer.echo("The page server was already running: opening it.", err=True)
+        if browser:
+            webbrowser.open(url)
+        return
+    page = Gui(registry)
     server = page.server(port)
-    typer.echo(f"http://127.0.0.1:{server.server_address[1]}/?t={page.token}")
-    typer.echo("Open this address in your browser. Ctrl+C stops the server.", err=True)
+    url = f"http://127.0.0.1:{server.server_address[1]}/?t={page.token}{fragment}"
+    state = _state_dir() / "gui.json"
+    fd = os.open(state, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"port": server.server_address[1], "token": page.token, "pid": os.getpid()}, f)
+    typer.echo(url)
+    typer.echo("Ctrl+C, or Quit in the page, stops the server.", err=True)
+    if browser:
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        state.unlink(missing_ok=True)
+
+
+projects_app = typer.Typer(help="Projects known to this machine (paths only).", no_args_is_help=False)
+app.add_typer(projects_app, name="projects")
+
+
+@projects_app.callback(invoke_without_command=True)
+def projects_list(ctx: typer.Context) -> None:
+    """List the projects."""
+    if marker := agent_session():
+        typer.echo(f"error: {REFUSAL.format(marker)}", err=True)
+        raise typer.Exit(2)
+    if ctx.invoked_subcommand:
+        return
+    from .projects import Registry
+
+    items = Registry().load()
+    if not items:
+        typer.echo("no project yet: `shadowmap gui` creates one, or `shadowmap projects add`")
+    for p in items:
+        typer.echo(f"{p.name}\n  mapping:   {p.config}\n  workspace: {p.workspace}")
+
+
+@projects_app.command("add")
+def projects_add(
+    name: Annotated[str, typer.Argument(help="Project name")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+    workspace: Annotated[Path | None, typer.Option("--workspace", "-w")] = None,
+) -> None:
+    """Register an existing mapping."""
+    from .projects import Registry
+
+    try:
+        Context.load(config)
+        p = Registry().add(name, config, workspace or config.resolve().parent / DEFAULT_WORKSPACE)
+    except ShadowmapError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"registered {p.name}")
+
+
+@projects_app.command("remove")
+def projects_remove(name: Annotated[str, typer.Argument(help="Project name")]) -> None:
+    """Forget a project. Its files are left untouched."""
+    from .projects import Registry
+
+    try:
+        Registry().remove(name)
+    except ShadowmapError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"forgot {name}; its files are left untouched")
+
+
+@command("import-ddl")
+def import_ddl(
+    ddl: Annotated[Path, typer.Argument(help="DDL of another database (CREATE TABLE statements)")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+    dialect: Annotated[str, typer.Option(help="Dialect of that database")] = "postgres",
+    default_schema: Annotated[str, typer.Option(help="Schema of unqualified tables")] = "public",
+) -> None:
+    """Add the schemas of another database to the mapping, with their own dialect."""
+    from .mapping_file import MappingFile
+
+    mapping = MappingFile(config)
+    tables, notes = mapping.import_ddl(
+        ddl.read_text(encoding="utf-8"), dialect, default_schema, mapping.read()[1]
+    )
+    typer.echo(f"added {tables} table(s) from {ddl} ({dialect}); rename the fake names before `generate`")
+    for note in notes:
+        typer.echo(f"note: {note}", err=True)
 
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
@@ -468,7 +603,7 @@ def serve_mcp(config: ConfigOpt = DEFAULT_CONFIG, workspace: WorkspaceOpt = DEFA
     ctx = Context.load(config, agent_safe=True)
     guard = ctx.guard()
     scope = ctx.scope(workspace)
-    lineage = Lineage.build(scope, ctx.queries_within(set(scope.tables)).items(), ctx.rewriter)
+    lineage = Lineage.build(scope, ctx.triples(ctx.queries_within(set(scope.tables))), ctx.rewriter)
     server = McpServer(scope, database(workspace), ctx.rewriter, lineage, guard)
     server.serve(sys.stdin, sys.stdout)
 

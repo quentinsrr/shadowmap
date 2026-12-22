@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import ShadowConfig, TableKey, load_config, sql_files
+from .config import ShadowConfig, TableKey, load_config, query_sources
 from .env_guard import LeakGuard, real_env_values
 from .errors import ConfigError, UnknownIdentifierError
 from .lineage import Lineage
@@ -66,27 +66,57 @@ class Context:
     def guard(self) -> LeakGuard:
         return LeakGuard(self.config, real_env_values(self.config, self.base))
 
-    def query_paths(self) -> dict[str, Path]:
-        out: dict[str, Path] = {}
-        for path in sql_files(self.config, self.base):
+    def query_files(self) -> dict[str, tuple[Path, str]]:
+        """Real query files by stem, with their dialect."""
+        out: dict[str, tuple[Path, str]] = {}
+        for path, dialect in query_sources(self.config, self.base).items():
             if path.stem in out:
                 raise ConfigError(f"two query files are named {path.stem!r}")
-            out[path.stem] = path
+            out[path.stem] = (path, dialect)
         return out
+
+    def query_paths(self) -> dict[str, Path]:
+        return {stem: path for stem, (path, _) in self.query_files().items()}
+
+    def dialects(self) -> dict[str, str]:
+        return {stem: dialect for stem, (_, dialect) in self.query_files().items()}
 
     def queries(self) -> dict[str, str]:
         return {stem: path.read_text(encoding="utf-8") for stem, path in self.query_paths().items()}
 
     def queries_within(self, tables: set[TableKey]) -> dict[str, str]:
         """Queries whose every table is available."""
+        dialects = self.dialects()
         return {
             name: sql
             for name, sql in self.queries().items()
-            if all(s.reads <= tables for s in self.rewriter.analyze(sql, "real"))
+            if all(s.reads <= tables for s in self.rewriter.using(dialects[name]).analyze(sql, "real"))
         }
 
+    def triples(self, queries: dict[str, str]) -> list[tuple[str, str, str]]:
+        dialects = self.dialects()
+        return [(name, sql, dialects.get(name, self.config.real_dialect)) for name, sql in queries.items()]
+
     def lineage(self) -> Lineage:
-        return Lineage.build(self.config, self.queries().items(), self.rewriter)
+        return Lineage.build(self.config, self.triples(self.queries()), self.rewriter)
+
+    def dialect_for(self, target: Path | None, fake_sql: str) -> str:
+        """Dialect of a real file: its query pattern's, else that of the databases the SQL reads."""
+        if target is not None:
+            known = {p: d for p, d in query_sources(self.config, self.base).items()}
+            if target.resolve() in known:
+                return known[target.resolve()]
+        reads: set[TableKey] = set()
+        for statement in self.rewriter.analyze(fake_sql, "fake"):
+            reads |= statement.reads | ({statement.target} if statement.target else set())
+        found = {
+            self.config.schema_dialect(self.config.tables[k][0]) for k in reads if k in self.config.tables
+        }
+        if len(found) > 1:
+            raise ConfigError(
+                f"the query reads tables from databases of different dialects ({', '.join(sorted(found))})"
+            )
+        return found.pop() if found else self.config.real_dialect
 
     def scope(self, workspace: Path) -> ShadowConfig:
         """Mapping restricted to the tables the workspace was generated with (it may be a slice)."""
@@ -106,13 +136,13 @@ class Context:
         """Build the workspace. Returns row counts by fake table and the number of query files."""
         queries, scope = self.queries(), self.config
         if table:
-            part = Lineage.build(self.config, queries.items(), self.rewriter).slice(table, depth)
+            part = Lineage.build(self.config, self.triples(queries), self.rewriter).slice(table, depth)
             scope = self.config.subset(part.tables)
             queries = self.queries_within(part.tables)
         # The guard and the rewriter keep the full vocabulary, even when the workspace is a slice.
         guard = self.guard()
         counts = build_workspace(
-            scope, out, self.base, guard.real_values, queries, self.rewriter, guard, force
+            scope, out, self.base, guard.real_values, queries, self.rewriter, guard, force, self.dialects()
         )
         self.rewriter.store.save()
         paths = self.query_paths()
@@ -126,7 +156,7 @@ class Context:
         paths = list(self.query_paths().values())
         new_dir = paths[0].parent if paths else self.base / "sql"
         with open_sandbox(database(workspace), scope) as con:
-            return review(scope, self.rewriter, con, workspace, self.base, new_dir)
+            return review(scope, self.rewriter, con, workspace, self.base, new_dir, self.dialect_for)
 
     def apply(self, workspace: Path, item: FileReview) -> Path:
         if not item.applicable or item.target is None:
@@ -138,13 +168,23 @@ class Context:
 
     def coverage(self, paths: list[Path] | None = None) -> Coverage:
         result = Coverage()
-        for path in paths if paths is not None else list(self.query_paths().values()):
+        known = {p: d for p, d in self.query_files().values()} if paths is None else {}
+        for path in paths if paths is not None else list(known):
             result.total += 1
             try:
-                self.rewriter.forward(path.read_text(encoding="utf-8"))
+                dialect = known.get(path) or query_sources_dialect(self, path)
+                self.rewriter.using(dialect).forward(path.read_text(encoding="utf-8"))
             except Exception as e:  # noqa: BLE001 - any failure is counted, none stops the run
                 result.failures.append(Failure(path, failure_kind(e), str(e)))
         return result
+
+
+def query_sources_dialect(ctx: Context, path: Path) -> str:
+    """Dialect of a file given on the command line: its query pattern's, else the mapping's."""
+    try:
+        return query_sources(ctx.config, ctx.base).get(path.resolve(), ctx.config.real_dialect)
+    except ConfigError:
+        return ctx.config.real_dialect
 
 
 def failure_kind(error: Exception) -> str:

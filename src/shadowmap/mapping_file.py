@@ -1,0 +1,317 @@
+"""The mapping file, edited in place: comments and layout survive, every save is validated as a whole."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+
+from .config import ShadowConfig
+from .ddl_import import draft_mapping
+from .errors import ConfigError, ShadowmapError
+
+#: Dialects offered in the interface; any dialect sqlglot knows is accepted in the file.
+DIALECTS = ("postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift")
+LISTS = ("safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts")
+
+
+class Conflict(ShadowmapError):
+    """The mapping file changed since the page read it."""
+
+
+# Words that name a kind of value, not a business: sharing them reveals nothing.
+GENERIC = frozenset(
+    "key url uri dsn date time name code type num count amount total status flag ref label value "
+    "start end created updated".split()
+)
+
+
+def _tokens(name: str) -> set[str]:
+    return {t for t in re.split(r"[^a-z0-9]+", name.lower()) if len(t) >= 3 and t not in GENERIC}
+
+
+def name_warnings(real: str, fake: str) -> list[str]:
+    """Reasons why a fake name may still reveal the real one."""
+    out = []
+    if fake.lower() == real.lower():
+        out.append("same as the real name")
+    elif shared := sorted(_tokens(real) & _tokens(fake)):
+        out.append(f"shares {', '.join(shared)} with the real name")
+    elif len(fake) >= 4 and fake.lower() in real.lower():
+        out.append("contained in the real name")
+    return out
+
+
+def _empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == {}
+
+
+class MappingFile:
+    """The mapping file, edited in place so that comments and layout survive."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.yaml = YAML()
+        self.yaml.preserve_quotes = True
+        self.yaml.width = 4096
+
+    def read(self) -> tuple[str, str]:
+        text = self.path.read_text(encoding="utf-8")
+        return text, hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def _edit(self, version: str, change: Callable[[Any], None]) -> None:
+        text, current = self.read()
+        if version != current:
+            raise Conflict("the mapping file changed since this page loaded it: reload the page")
+        doc = self.yaml.load(text)
+        change(doc)
+        buffer = io.StringIO()
+        self.yaml.dump(doc, buffer)
+        new = buffer.getvalue()
+        try:
+            ShadowConfig.model_validate(yaml.safe_load(new))
+        except ValidationError as e:
+            raise ConfigError("; ".join(_message(err) for err in e.errors())) from e
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".shadowmap-", suffix=".yaml")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(new)
+            os.chmod(tmp, self.path.stat().st_mode & 0o777)
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    # ---- names ---------------------------------------------------------------------------------
+    def rows(self) -> dict[str, Any]:
+        text, version = self.read()
+        doc = yaml.safe_load(text) or {}
+        rows: list[dict[str, Any]] = []
+
+        def add(kind: str, where: list[Any], node: dict, scope: str) -> None:
+            real, fake = str(node.get("real", "")), str(node.get("fake", ""))
+            rows.append(
+                {
+                    "kind": kind,
+                    "path": where,
+                    "scope": scope,
+                    "real": real,
+                    "fake": fake,
+                    "warnings": name_warnings(real, fake),
+                }
+            )
+
+        for i, env in enumerate(doc.get("env") or []):
+            add("env", ["env", i], env, "env")
+        for i, schema in enumerate(doc.get("schemas") or []):
+            add("schema", ["schemas", i], schema, "schemas")
+            for j, table in enumerate(schema.get("tables") or []):
+                add("table", ["schemas", i, "tables", j], table, f"{schema.get('real')}")
+                for k, column in enumerate(table.get("columns") or []):
+                    where = ["schemas", i, "tables", j, "columns", k]
+                    add("column", where, column, f"{schema.get('real')}.{table.get('real')}")
+        for real, fake in (doc.get("functions") or {}).items():
+            rows.append(
+                {
+                    "kind": "function",
+                    "path": ["functions", real],
+                    "scope": "functions",
+                    "real": real,
+                    "fake": fake,
+                    "warnings": name_warnings(real, str(fake)),
+                }
+            )
+        return {"version": version, "rows": rows, "generic": sorted(GENERIC)}
+
+    def rename(self, changes: list[dict[str, Any]], version: str) -> int:
+        """Apply `[{path, fake}]`, validate the whole mapping, then replace the file atomically."""
+
+        def change(doc: Any) -> None:
+            for item in changes:
+                path, fake = item.get("path"), item.get("fake")
+                if not isinstance(path, list) or not path or not isinstance(fake, str):
+                    raise ConfigError(f"invalid change {item!r}")
+                node = doc
+                try:
+                    for step in path[:-1] if path[0] == "functions" else path:
+                        node = node[step]
+                except (KeyError, IndexError, TypeError) as e:
+                    raise ConfigError(f"no mapping entry at {path!r}") from e
+                if path[0] == "functions":
+                    if path[-1] not in node:
+                        raise ConfigError(f"no mapping entry at {path!r}")
+                    node[path[-1]] = fake
+                elif isinstance(node, dict) and "fake" in node:
+                    node["fake"] = fake
+                else:
+                    raise ConfigError(f"no mapping entry at {path!r}")
+
+        self._edit(version, change)
+        return len(changes)
+
+    # ---- settings ------------------------------------------------------------------------------
+    def settings(self) -> dict[str, Any]:
+        text, version = self.read()
+        config = ShadowConfig.model_validate(yaml.safe_load(text))
+        return {
+            "version": version,
+            "seed": config.seed,
+            "dialects": list(dict.fromkeys([*DIALECTS, *config.dialects])),
+            "schemas": [
+                {
+                    "index": i,
+                    "real": s.real,
+                    "fake": s.fake,
+                    "dialect": s.dialect or "",
+                    "tables": len(s.tables),
+                }
+                for i, s in enumerate(config.schemas)
+            ],
+            "values": {
+                "real_dialect": config.real_dialect,
+                "mask_numbers": config.mask_numbers,
+                "real_env_file": config.real_env_file or "",
+                "queries": [
+                    {"path": q, "dialect": ""}
+                    if isinstance(q, str)
+                    else {"path": q.path, "dialect": q.dialect or ""}
+                    for q in config.queries
+                ],
+                "safe_identifiers": config.safe_identifiers,
+                "safe_literals": config.safe_literals,
+                "allow_terms": config.allow_terms,
+                "agent.markers": config.agent.markers,
+                "agent.hosts": config.agent.hosts,
+                "agent.env": config.agent.env,
+            },
+        }
+
+    def save_settings(self, values: dict[str, Any], version: str) -> None:
+        known = {"real_dialect", "mask_numbers", "real_env_file", "agent.env", "queries", "schemas", *LISTS}
+        if unknown := set(values) - known:
+            raise ConfigError(f"unknown setting(s): {', '.join(sorted(unknown))}")
+        defaults = {"real_dialect": "postgres", "mask_numbers": True}
+
+        def change(doc: Any) -> None:
+            for key, value in values.items():
+                if key == "queries":
+                    doc_queries(doc, value)
+                    continue
+                if key == "schemas":
+                    schema_dialects(doc, value)
+                    continue
+                if key in LISTS and not (
+                    isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+                ):
+                    raise ConfigError(f"{key} must be a list of non-empty texts")
+                if key == "agent.env" and not (
+                    isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
+                ):
+                    raise ConfigError("agent.env must map names to texts")
+                parent, name = doc, key
+                if key.startswith("agent."):
+                    name = key.split(".", 1)[1]
+                    if "agent" not in doc:
+                        if _empty(value):
+                            continue
+                        doc["agent"] = CommentedMap()
+                    parent = doc["agent"]
+                if _empty(value) or (name not in parent and defaults.get(key) == value):
+                    parent.pop(name, None)
+                else:
+                    parent[name] = value
+            if "agent" in doc and not doc["agent"]:
+                del doc["agent"]
+
+        self._edit(version, change)
+
+    # ---- databases -----------------------------------------------------------------------------
+    def import_ddl(self, sql: str, dialect: str, default_schema: str, version: str) -> tuple[int, list[str]]:
+        """Add the schemas of another database, drafted from its DDL, with their dialect."""
+        result: dict[str, Any] = {}
+
+        def change(doc: Any) -> None:
+            schemas = doc.setdefault("schemas", [])
+            existing = {str(s.get("real", "")).lower() for s in schemas}
+            taken = {str(s.get("fake", "")) for s in schemas}
+            taken |= {str(t.get("fake", "")) for s in schemas for t in s.get("tables") or []}
+            draft = draft_mapping(sql, dialect, default_schema, taken=frozenset(taken))
+            for schema in draft.data["schemas"]:
+                if schema["real"].lower() in existing:
+                    raise ConfigError(f"schema {schema['real']} is already in the mapping")
+                node = CommentedMap()
+                node["real"], node["fake"] = schema["real"], schema["fake"]
+                if dialect.lower() != str(doc.get("real_dialect", "postgres")).lower():
+                    node["dialect"] = dialect.lower()
+                node["tables"] = [_table(t) for t in schema["tables"]]
+                schemas.append(node)
+            result["tables"] = sum(len(s["tables"]) for s in draft.data["schemas"])
+            result["notes"] = draft.notes
+
+        self._edit(version, change)
+        return result["tables"], result["notes"]
+
+
+def _table(table: dict[str, Any]) -> CommentedMap:
+    node = CommentedMap()
+    node["real"], node["fake"], node["rows"] = table["real"], table["fake"], 100
+    columns = []
+    for column in table["columns"]:
+        item = CommentedMap(column)
+        item.fa.set_flow_style()
+        columns.append(item)
+    node["columns"] = columns
+    return node
+
+
+def doc_queries(doc: Any, value: Any) -> None:
+    if not isinstance(value, list):
+        raise ConfigError("queries must be a list")
+    out: list[Any] = []
+    for item in value:
+        path = item.get("path", "").strip() if isinstance(item, dict) else str(item).strip()
+        dialect = (item.get("dialect") or "").strip() if isinstance(item, dict) else ""
+        if not path:
+            continue
+        if dialect:
+            entry = CommentedMap()
+            entry["path"], entry["dialect"] = path, dialect.lower()
+            entry.fa.set_flow_style()
+            out.append(entry)
+        else:
+            out.append(path)
+    if out:
+        doc["queries"] = out
+    else:
+        doc.pop("queries", None)
+
+
+def schema_dialects(doc: Any, value: Any) -> None:
+    """`value` maps schema indexes to a dialect, or to "" for the default one."""
+    if not isinstance(value, dict):
+        raise ConfigError("schemas must map indexes to dialects")
+    schemas = doc.get("schemas") or []
+    for index, dialect in value.items():
+        try:
+            node = schemas[int(index)]
+        except (ValueError, IndexError) as e:
+            raise ConfigError(f"no schema at index {index}") from e
+        if dialect:
+            node["dialect"] = str(dialect).lower()
+        else:
+            node.pop("dialect", None)
+
+
+def _message(error: Any) -> str:
+    where = ".".join(str(p) for p in error.get("loc", ()))
+    return f"{where}: {error['msg']}" if where else str(error["msg"])

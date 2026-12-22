@@ -19,6 +19,7 @@
   --warn: #f0b54a; --warn-bg: #33270f; --code: #14171c; --shadow: none;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -129,6 +130,27 @@ dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog p { margin: 0; overflow-wrap: anywhere; }
 dialog .actions { justify-content: flex-end; padding: 12px 20px; border-top: 1px solid var(--line); margin: 0; }
 kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; background: var(--code); }
+.projsel { margin: 0 4px 12px; display: flex; flex-direction: column; gap: 4px; }
+.projsel label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); padding-left: 6px; }
+.projsel select { width: 100%; }
+.navsep { height: 1px; background: var(--line); margin: 8px 6px; }
+.cmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.cmd code { flex: 1; font: 12px var(--mono); background: var(--code); padding: 6px 9px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
+.rows { display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row input[type=text] { flex: 1; min-width: 0; }
+.row input.narrow, .row select { flex: none; }
+.row > .row { flex: 1; min-width: 0; }
+.picker { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; margin-top: 10px; }
+.picker button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 10px; cursor: pointer; font: 13px var(--mono); }
+.picker button:hover { background: var(--hover); }
+.picker .dir::before { content: "▸ "; color: var(--muted); }
+dialog.wide { min-width: 640px; }
+.project { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.project:last-child { border-bottom: 0; }
+.project .name { font-weight: 600; }
+.project .paths { grid-column: 1; color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
+.project .acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 6px; }
 @media (max-width: 800px) { .app { grid-template-columns: 1fr; } aside { flex-direction: row; overflow: auto; } aside footer, .brand small { display: none; } .split, .form { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -137,15 +159,23 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 <div class="app">
   <aside>
     <div class="brand">shadowmap<small>real side · local only</small></div>
+    <div class="projsel"><label for="project">Project</label><select id="project" aria-label="project"></select></div>
     <button class="nav" data-view="overview">Overview</button>
     <button class="nav" data-view="review">Review <span class="count" id="count-review"></span></button>
     <button class="nav" data-view="mapping">Mapping <span class="count warn" id="count-mapping"></span></button>
+    <button class="nav" data-view="sources">Sources</button>
     <button class="nav" data-view="settings">Settings</button>
-    <footer id="footer"></footer>
+    <div class="navsep"></div>
+    <button class="nav" data-view="projects">Projects</button>
+    <footer><span id="footer"></span> · <button class="btn small" id="quit" title="Stop the local server">Quit</button></footer>
   </aside>
   <main><div class="page" id="page"></div></main>
 </div>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<dialog id="picker" class="wide"><div class="body"><h2 id="picker-title"></h2>
+  <div class="row"><button class="btn small" id="picker-up" title="Parent folder">↑</button><input type="text" id="picker-path" spellcheck="false" aria-label="path"></div>
+  <div class="picker" id="picker-list"></div></div>
+  <div class="actions"><button class="btn" id="picker-cancel">Cancel</button><button class="btn primary" id="picker-ok">Choose this folder</button></div></dialog>
 <dialog id="dialog"><div class="body"><h2 id="dialog-title"></h2><p id="dialog-text"></p></div>
   <div class="actions"><button class="btn" value="cancel" id="dialog-cancel">Cancel</button><button class="btn primary" id="dialog-ok">Confirm</button></div></dialog>
 <script nonce="{nonce}">
@@ -191,8 +221,9 @@ function toast(text, kind = "") {
 }
 let busy = 0;
 function loading(on) { busy += on ? 1 : -1; $("progress").hidden = busy <= 0; }
+let project = "";
 async function call(path, body) {
-  const options = { headers: { "X-Shadowmap-Token": TOKEN } };
+  const options = { headers: { "X-Shadowmap-Token": TOKEN, "X-Shadowmap-Project": encodeURIComponent(project) } };
   if (body !== undefined) {
     options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body);
   }
@@ -223,6 +254,51 @@ function card(title, body, ...extra) {
   return el("section", { class: "card" }, el("header", {}, el("h2", {}, title), el("div", { class: "spacer" }), ...extra),
             el("div", { class: "body" }, body));
 }
+function shq(text) { return /^[\w@%+=:,./-]+$/.test(text) || /^<[^>]*>$/.test(text) ? text : "'" + String(text).replace(/'/g, "'\\''") + "'"; }
+function command(...words) {
+  const text = "shadowmap " + words.filter(w => w !== null && w !== undefined && w !== "").map(shq).join(" ");
+  return el("div", { class: "cmd" }, el("code", {}, text),
+    el("button", { class: "btn small", title: "Copy the equivalent command", onclick: () => { navigator.clipboard.writeText(text); toast("Command copied", "good"); } }, "Copy"));
+}
+function pick(title, start, mode = "file", show = "all") {
+  // mode: "file" returns a file, "dir" a folder
+  return new Promise(resolve => {
+    const d = $("picker"), list = $("picker-list"), input = $("picker-path");
+    $("picker-title").textContent = title;
+    $("picker-ok").hidden = mode !== "dir";
+    const load = async path => {
+      try {
+        const r = await call("/api/fs?path=" + encodeURIComponent(path || "") + "&show=" + show);
+        input.value = r.path; $("picker-up").onclick = () => load(r.parent);
+        fill(list, r.entries.length ? r.entries.map(e => el("button", { class: e.dir ? "dir" : "", onclick: () => {
+          const full = r.path.replace(/\/$/, "") + "/" + e.name;
+          if (e.dir) load(full); else if (mode === "file") done(full);
+        } }, e.name)) : el("p", { class: "muted" }, "  Empty folder"));
+      } catch (e) { toast(e.message, "bad"); }
+    };
+    const done = v => { d.close(); resolve(v); };
+    input.onkeydown = e => { if (e.key === "Enter") load(input.value); };
+    $("picker-ok").onclick = () => done(input.value);
+    $("picker-cancel").onclick = () => done(null);
+    d.oncancel = () => resolve(null);
+    d.showModal(); load(start);
+  });
+}
+function pathInput(value, placeholder, title, mode, show) {
+  const input = el("input", { type: "text", value: value || "", placeholder, spellcheck: "false" });
+  const wrap = el("div", { class: "row" }, input, el("button", { class: "btn", onclick: async () => {
+    const chosen = await pick(title, input.value || "", mode, show);
+    if (chosen) { input.value = chosen; input.dispatchEvent(new Event("input")); }
+  } }, "Browse…"));
+  wrap.input = input;
+  return wrap;
+}
+function dialectSelect(dialects, value, withDefault) {
+  const box = el("select", { "aria-label": "dialect" }, withDefault ? el("option", { value: "" }, withDefault) : null, dialects.map(d => el("option", { value: d }, d)));
+  box.value = value || "";
+  return box;
+}
+const DIALECTS = ["postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift"];
 function badge(text, kind = "") { return el("span", { class: "badge " + kind }, text); }
 function when(iso) { return iso ? new Date(iso).toLocaleString() : "—"; }
 function diffBlock(text) {
@@ -248,8 +324,10 @@ function seg(options, current, onchange) {
 // ---- navigation -----------------------------------------------------------------------------
 const views = {};
 let current = null, leaveGuard = null;
+const GLOBAL = new Set(["projects"]);
 async function go(view, force = false) {
   if (!force && leaveGuard && !(await leaveGuard())) return;
+  if (!project && !GLOBAL.has(view)) view = "projects";
   leaveGuard = null; current = view;
   for (const b of document.querySelectorAll(".nav")) b.setAttribute("aria-current", b.dataset.view === view ? "page" : "false");
   history.replaceState(null, "", "#" + view);
@@ -261,6 +339,32 @@ async function go(view, force = false) {
   }
 }
 for (const b of document.querySelectorAll(".nav")) b.addEventListener("click", () => go(b.dataset.view));
+async function loadProjects(select) {
+  const list = await call("/api/projects");
+  if (select !== undefined) project = select;
+  if (project && !list.some(p => p.name === project)) project = "";
+  if (!project && list.length) project = list[0].name;
+  localStorage.setItem("shadowmap.project", project);
+  const box = $("project");
+  fill(box, list.length ? list.map(p => el("option", { value: p.name }, p.name)) : el("option", { value: "" }, "No project yet"));
+  box.value = project; box.disabled = !list.length;
+  for (const b of document.querySelectorAll(".nav")) b.disabled = !project && !GLOBAL.has(b.dataset.view);
+  $("count-review").textContent = ""; $("count-mapping").textContent = "";
+  if (project) call("/api/review").then(items => { $("count-review").textContent = items.filter(i => i.status !== "unchanged").length || ""; }).catch(() => {});
+  return list;
+}
+$("project").addEventListener("change", async e => {
+  const next = e.target.value;
+  if (leaveGuard && !(await leaveGuard())) { e.target.value = project; return; }
+  leaveGuard = null;
+  await loadProjects(next);
+  go(current && !GLOBAL.has(current) ? current : "overview", true);
+});
+$("quit").addEventListener("click", async () => {
+  if (!(await ask("Stop shadowmap?", "The local server stops and this page stops working. Run `shadowmap gui` or use the menu entry to open it again.", "Stop", true))) return;
+  try { await call("/api/shutdown", {}); } catch (e) { /* the server is already going */ }
+  fill(page, el("div", { class: "empty card" }, el("strong", {}, "shadowmap is stopped"), "You can close this tab."));
+});
 window.addEventListener("beforeunload", e => { if (leaveGuard) { e.preventDefault(); e.returnValue = ""; } });
 
 // ---- overview -------------------------------------------------------------------------------
@@ -278,10 +382,10 @@ views.overview = async () => {
              el("button", { class: "btn primary", onclick: () => regenerate("", 1) }, "Generate")));
 
   const mapping = el("dl", { class: "kv" },
-    el("dt", {}, "Real dialect"), el("dd", {}, m.dialect),
+    el("dt", {}, "Databases"), el("dd", {}, Object.entries(m.databases).map(([d, n]) => badge(`${d} · ${n} table(s)`)).reduce((a, b) => [...a, " ", b], [])),
     el("dt", {}, "Schemas · tables · columns"), el("dd", {}, `${m.schemas} · ${m.tables} · ${m.columns}`),
     el("dt", {}, "Environment variables"), el("dd", {}, m.env),
-    el("dt", {}, "Real query files"), el("dd", {}, m.queries),
+    el("dt", {}, "Real query files"), el("dd", {}, typeof m.queries === "number" ? m.queries : badge(m.queries, "bad")),
     el("dt", {}, "Modified"), el("dd", {}, when(m.modified_at)),
     el("dt", {}, "Fake names to check"), el("dd", {}, m.risky ? badge(m.risky + " may reveal the real one", "warn") : badge("none", "good")));
 
@@ -307,7 +411,14 @@ views.overview = async () => {
            el("div", { class: "card" }, el("header", {}, el("h2", {}, "Leak guard"), el("div", { class: "spacer" }),
               s.guard.length ? badge(s.guard.length + " limit(s)", "warn") : badge("full coverage", "good")),
               el("div", { class: "body" }, guard)),
-           card("Query coverage", coverageBody, el("button", { class: "btn", onclick: () => coverage(coverageBody) }, "Run")));
+           card("Query coverage", coverageBody, el("button", { class: "btn", onclick: () => coverage(coverageBody) }, "Run")),
+           card("Command line", el("div", {},
+             el("p", { class: "muted" }, "Everything on this page also works in a terminal. Start the agent this way, outside any other agent:"),
+             command("agent", "-c", m.path, "-w", ws.path, "--", "<agent command>"),
+             el("p", { class: "muted" }, "Other operations:"),
+             command("generate", "-c", m.path, "-o", ws.path, "--force"),
+             command("review", "-c", m.path, "-w", ws.path),
+             command("coverage", "-c", m.path))));
   fill(page, ...out);
 };
 async function regenerate(table, depth) {
@@ -524,15 +635,14 @@ views.settings = async () => {
   const mask = el("input", { type: "checkbox", checked: v.mask_numbers || undefined });
   const envFile = el("input", { type: "text", value: v.real_env_file, placeholder: ".env", spellcheck: "false" }); envFile.style.width = "100%";
   const areas = {};
-  for (const k of ["queries", "safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts"])
+  for (const k of ["safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts"])
     areas[k] = el("textarea", { spellcheck: "false", rows: Math.max(3, v[k].length + 1) }, lines(v[k]));
   const agentEnv = el("textarea", { spellcheck: "false", rows: Math.max(3, Object.keys(v["agent.env"]).length + 1) }, Object.entries(v["agent.env"]).map(([k, x]) => `${k}=${x}`).join("\n"));
   const project = el("div", { class: "form" },
     field("Seed", el("div", { class: "mono", }, String(s.seed)), "Read only: changing it changes every pseudonym and the synthetic data. Edit the file if you really mean it."),
-    field("Real dialect", dialect, "SQL dialect of the real project."),
+    field("Default dialect", dialect, "SQL dialect of schemas and query files that do not name one (see Sources)."),
     field("Mask numbers", el("label", { class: "switch" }, mask, "Numbers compared to data become pseudonyms"), "Turn off only if the numbers in your queries reveal nothing."),
     field("Real .env file", envFile, "Read only to check that its values never leak. Relative to the mapping file."),
-    field("Query files", areas.queries, "Globs of real SQL files, one per line, e.g. sql/**/*.sql"),
     field("Safe identifiers", areas.safe_identifiers, "Aliases the agent may see as they are, one per line."),
     field("Safe literals", areas.safe_literals, "Literals the agent may see as they are, one per line."),
     field("Allowed terms", areas.allow_terms, "Real names the text scanner ignores (common words), one per line."),
@@ -567,8 +677,148 @@ views.settings = async () => {
     field("Reset", el("button", { class: "btn", onclick: () => { prefs = { ...DEFAULT_PREFS }; savePrefs(); go("settings", true); } }, "Restore defaults")));
   fill(page, head("Settings", "Project settings are saved in the mapping file; interface preferences stay in this browser."),
     card("Project", project, saveProject), card("Interface", interface_),
-    card("Keyboard", el("dl", { class: "kv" }, el("dt", {}, el("kbd", {}, "1"), "–", el("kbd", {}, "4")), el("dd", {}, "Overview, Review, Mapping, Settings"),
+    card("Keyboard", el("dl", { class: "kv" }, el("dt", {}, el("kbd", {}, "1"), "–", el("kbd", {}, "6")), el("dd", {}, "Overview, Review, Mapping, Sources, Settings, Projects"),
       el("dt", {}, el("kbd", {}, "R")), el("dd", {}, "Refresh the current view"), el("dt", {}, el("kbd", {}, "Ctrl"), "+", el("kbd", {}, "S")), el("dd", {}, "Save the mapping"))));
+};
+
+// ---- sources --------------------------------------------------------------------------------
+views.sources = async () => {
+  const s = await call("/api/settings");
+  const dialects = s.dialects;
+  const schemaBoxes = s.schemas.map(x => [x, dialectSelect(dialects, x.dialect, `default (${s.values.real_dialect})`)]);
+  const databases = schemaBoxes.length ? el("table", { class: "data" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Schema (real)"), el("th", {}, "Fake"), el("th", {}, "Tables"), el("th", {}, "Dialect"))),
+    el("tbody", {}, schemaBoxes.map(([x, box]) => el("tr", {}, el("td", { class: "mono" }, x.real), el("td", { class: "mono" }, x.fake), el("td", {}, x.tables), el("td", {}, box)))))
+    : el("p", { class: "muted" }, "No schema yet: import the DDL of a database below.");
+  const rows = el("div", { class: "rows" });
+  const addRow = (path = "", dialect = "") => {
+    const input = pathInput(path, "sql/**/*.sql or /absolute/path/*.sql", "Choose a SQL file (edit the glob after)", "file", "sql");
+    const box = dialectSelect(dialects, dialect, `default (${s.values.real_dialect})`);
+    const row = el("div", { class: "row" }, input, box, el("button", { class: "btn small danger", title: "Remove", onclick: () => row.remove() }, "✕"));
+    row.value = () => ({ path: input.input.value.trim(), dialect: box.value });
+    rows.append(row);
+  };
+  for (const q of s.values.queries) addRow(q.path, q.dialect);
+  const saveSources = async () => {
+    const values = {
+      queries: [...rows.children].map(r => r.value()).filter(q => q.path),
+      schemas: Object.fromEntries(schemaBoxes.map(([x, box]) => [x.index, box.value])),
+    };
+    try { await call("/api/settings", { values, version: s.version }); toast("Sources saved. Regenerate the workspace to apply them.", "good"); go("sources", true); }
+    catch (e) { toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page first." : e.message, "bad"); }
+  };
+  const saveButton = () => el("button", { class: "btn primary", onclick: saveSources }, "Save sources");
+  const ddl = pathInput("", "/path/to/schema.sql", "Choose the DDL file (CREATE TABLE statements)", "file", "sql");
+  const ddlDialect = dialectSelect(dialects, "oracle");
+  const ddlSchema = el("input", { type: "text", value: "public", spellcheck: "false", "aria-label": "default schema" });
+  ddlSchema.style.width = "140px";
+  const importDb = el("button", { class: "btn primary", onclick: async () => {
+    if (!ddl.input.value.trim()) { toast("Choose a DDL file first", "bad"); return; }
+    try {
+      const r = await call("/api/databases/import", { ddl: ddl.input.value.trim(), dialect: ddlDialect.value, default_schema: ddlSchema.value.trim(), version: s.version });
+      toast(`Added ${r.tables} table(s). Give them readable fake names in Mapping, then regenerate.`, "good");
+      for (const n of r.notes) toast(n);
+      go("sources", true);
+    } catch (e) { toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page first." : e.message, "bad"); }
+  } }, "Import");
+  fill(page, head("Sources", "Databases and real query files of this project. Each can use its own SQL dialect."),
+    card("Databases", el("div", {}, databases,
+      el("p", { class: "help muted" }, "A query that reads tables of one database is translated back in that database's dialect.")), saveButton()),
+    card("Add a database", el("div", { class: "form" },
+      el("label", {}, "DDL file"), el("div", {}, ddl, el("div", { class: "help" }, "Export of CREATE TABLE statements (pg_dump --schema-only, DBMS_METADATA, SQL Developer…).")),
+      el("label", {}, "Dialect"), el("div", {}, ddlDialect),
+      el("label", {}, "Schema of unqualified tables"), el("div", {}, ddlSchema),
+      el("label", {}, ""), el("div", { class: "actions" }, importDb))),
+    card("Real query files", el("div", {}, rows,
+      el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => addRow() }, "Add a pattern")),
+      el("p", { class: "help muted" }, "Globs relative to the mapping file, or absolute. ** matches sub-folders.")), saveButton()));
+};
+
+// ---- projects -------------------------------------------------------------------------------
+views.projects = async () => {
+  const list = await call("/api/projects");
+  const cards = list.length ? el("div", {}, list.map(p => el("div", { class: "project" },
+    el("div", {}, el("span", { class: "name" }, p.name), " ", p.name === project ? badge("open", "good") : null,
+      !p.exists ? badge("mapping missing", "bad") : !p.generated ? badge("workspace not generated", "warn") : null),
+    el("div", { class: "paths" }, "mapping  " + p.config, el("br"), "workspace  " + p.workspace),
+    el("div", { class: "acts" },
+      el("button", { class: "btn", disabled: !p.exists || undefined, onclick: async () => { await loadProjects(p.name); go("overview", true); } }, "Open"),
+      el("button", { class: "btn danger", onclick: async () => {
+        if (!(await ask(`Forget ${p.name}?`, "The project leaves this list. Its mapping, workspace and real files are left untouched.", "Forget", true))) return;
+        try { await call("/api/projects/remove", { name: p.name }); await loadProjects(); go("projects", true); } catch (e) { toast(e.message, "bad"); }
+      } }, "Forget")))))
+    : el("div", { class: "empty" }, el("strong", {}, "No project yet"), "Create one from the DDL of your databases, or add an existing mapping.");
+
+  // new project
+  const name = el("input", { type: "text", placeholder: "my-project", spellcheck: "false" });
+  const dir = pathInput("", "~/shadowmap-projects/my-project", "Folder for the private files (mapping, pseudonyms)", "dir", "all");
+  name.addEventListener("input", () => { if (!dir.input.dataset.touched) dir.input.value = name.value ? `~/shadowmap-projects/${name.value.trim()}` : ""; });
+  dir.input.addEventListener("input", () => { dir.input.dataset.touched = "1"; });
+  const dbs = el("div", { class: "rows" });
+  const addDb = (dialect = "postgres") => {
+    const ddl = pathInput("", "/path/to/schema.sql", "Choose the DDL file", "file", "sql");
+    const box = dialectSelect(DIALECTS, dialect);
+    const schema = el("input", { type: "text", class: "narrow", value: "public", spellcheck: "false", "aria-label": "default schema", title: "Schema of unqualified tables" });
+    schema.style.width = "110px";
+    const row = el("div", { class: "row" }, ddl, box, schema, el("button", { class: "btn small danger", title: "Remove", onclick: () => row.remove() }, "✕"));
+    row.value = () => ({ ddl: ddl.input.value.trim(), dialect: box.value, default_schema: schema.value.trim() });
+    dbs.append(row);
+  };
+  addDb();
+  const queries = el("div", { class: "rows" });
+  const addQuery = () => {
+    const input = pathInput("", "/path/to/repo/sql/**/*.sql", "Choose a SQL file (edit the glob after)", "file", "sql");
+    const box = dialectSelect(DIALECTS, "", "first database's");
+    const row = el("div", { class: "row" }, input, box, el("button", { class: "btn small danger", onclick: () => row.remove() }, "✕"));
+    row.value = () => ({ path: input.input.value.trim(), dialect: box.value });
+    queries.append(row);
+  };
+  const create = el("button", { class: "btn primary", onclick: async () => {
+    const body = { name: name.value.trim(), directory: dir.input.value.trim(),
+      databases: [...dbs.children].map(r => r.value()).filter(d => d.ddl), queries: [...queries.children].map(r => r.value()).filter(q => q.path) };
+    if (!body.name || !body.directory) { toast("Give the project a name and a folder", "bad"); return; }
+    create.disabled = true;
+    try {
+      const r = await call("/api/projects/create", body);
+      toast(`Project ${r.project.name} created. Rename the fake names in Mapping, then generate the workspace.`, "good");
+      for (const n of r.notes) toast(n);
+      await loadProjects(r.project.name); go("mapping", true);
+    } catch (e) { toast(e.message, "bad"); create.disabled = false; }
+  } }, "Create the project");
+
+  // existing project
+  const exName = el("input", { type: "text", placeholder: "name", spellcheck: "false" });
+  const exConfig = pathInput("", "/path/to/shadowmap.yaml", "Choose the mapping file", "file", "yaml");
+  const exWs = pathInput("", "default: workspace next to the mapping", "Folder of the agent workspace", "dir", "all");
+  const add = el("button", { class: "btn primary", onclick: async () => {
+    try {
+      const r = await call("/api/projects/add", { name: exName.value.trim(), config: exConfig.input.value.trim(), workspace: exWs.input.value.trim() });
+      toast(`Project ${r.name} added`, "good"); await loadProjects(r.name); go("overview", true);
+    } catch (e) { toast(e.message, "bad"); }
+  } }, "Add");
+
+  fill(page, head("Projects", "Each project keeps its private files in its own folder. The list only stores paths."),
+    el("section", { class: "card" }, el("header", {}, el("h2", {}, "Your projects")), cards),
+    card("New project", el("div", { class: "form" },
+      el("label", {}, "Name"), el("div", {}, name),
+      el("label", {}, "Private folder"), el("div", {}, dir, el("div", { class: "help" }, "Holds shadowmap.yaml and the pseudonyms. Keep it outside your repositories; the workspace is created inside.")),
+      el("label", {}, "Databases"), el("div", {}, dbs, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => addDb("oracle") }, "Add a database")),
+        el("div", { class: "help" }, "One DDL file per database (CREATE TABLE statements), each with its dialect and the schema of its unqualified tables.")),
+      el("label", {}, "Real query files"), el("div", {}, queries, el("div", { class: "actions" }, el("button", { class: "btn", onclick: addQuery }, "Add a pattern")),
+        el("div", { class: "help" }, "Optional: the SQL the agent will work on. Globs, ** for sub-folders.")),
+      el("label", {}, ""), el("div", { class: "actions" }, create)),
+      null),
+    card("Add an existing mapping", el("div", { class: "form" },
+      el("label", {}, "Name"), el("div", {}, exName),
+      el("label", {}, "Mapping file"), el("div", {}, exConfig),
+      el("label", {}, "Workspace"), el("div", {}, exWs),
+      el("label", {}, ""), el("div", { class: "actions" }, add))),
+    card("Command line", el("div", {},
+      el("p", { class: "muted" }, "The same from a terminal:"),
+      command("init", "--from-ddl", "schema.sql", "--dialect", "oracle"),
+      command("import-ddl", "other_database.sql", "--dialect", "postgres"),
+      command("projects", "add", "my-project", "-c", "shadowmap.yaml"),
+      command("gui"))));
 };
 
 // ---- global ---------------------------------------------------------------------------------
@@ -591,13 +841,13 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (typing || e.ctrlKey || e.metaKey || e.altKey || $("dialog").open) return;
-  const view = { 1: "overview", 2: "review", 3: "mapping", 4: "settings" }[e.key];
+  const view = { 1: "overview", 2: "review", 3: "mapping", 4: "sources", 5: "settings", 6: "projects" }[e.key];
   if (view) go(view); else if (e.key === "r" || e.key === "R") go(current);
 });
-const start = location.hash.slice(1);
+const hash = location.hash.slice(1);
+const wanted = hash.startsWith("project=") ? decodeURIComponent(hash.slice(8)) : localStorage.getItem("shadowmap.project") || "";
 scheduleRefresh();
-go(views[start] ? start : "overview");
-call("/api/review").then(items => { $("count-review").textContent = items.filter(i => i.status !== "unchanged").length || ""; }).catch(() => {});
+loadProjects(wanted).then(() => go(views[hash] ? hash : "overview")).catch(e => fill(page, el("div", { class: "notice bad" }, e.message)));
 </script>
 </body>
 </html>
