@@ -253,3 +253,36 @@ def test_buckets_graph_and_windows_round_trip():
         "aggregate": [{"$bucketAuto": {"groupBy": "$cost", "buckets": 4, "granularity": "R5"}}],
     }
     assert json.loads(r.reverse(r.forward(json.dumps(auto)))) == auto
+
+
+def test_arrays_in_drafts_and_mock_collections(tmp_path):
+    from shadowmap.synth_db import build_database
+
+    sample = {
+        "orders": [
+            {
+                "_id": 1,
+                "tags": ["a", "b"],
+                "lines": [{"sku": "x", "qty": 2}, {"sku": "y", "qty": 1}],
+                "note": "n",
+            },
+            {"_id": 2, "tags": [], "lines": [{"sku": "z", "qty": 5}]},
+        ]
+    }
+    draft = draft_collections(json.dumps(sample), "sales")
+    table = draft.data["schemas"][0]["tables"][0]
+    assert table["arrays"] == ["lines", "tags"]
+    cfg = ShadowConfig.model_validate(yaml.safe_load(draft.to_yaml()))
+    counts = build_database(cfg, tmp_path / "db.duckdb", tmp_path / "mongo")
+    fake = cfg.schemas[0].tables[0]
+    paths = fake.array_paths()
+    docs = [json.loads(line) for line in next((tmp_path / "mongo").rglob("*.jsonl")).read_text().splitlines()]
+    assert len(docs) == counts[f"{cfg.schemas[0].fake}.{fake.fake}"] == 100
+    lines, tags = paths["lines"], paths["tags"]
+    assert all(isinstance(d[lines], list) and 1 <= len(d[lines]) <= 3 for d in docs)
+    assert all(isinstance(d.get(tags, []), list) for d in docs)
+    assert any(isinstance(e, dict) and e for d in docs for e in d[lines])
+    data = yaml.safe_load(draft.to_yaml())
+    data["schemas"][0]["tables"][0]["arrays"] = ["unknown"]
+    with pytest.raises(ValueError, match="not a field"):
+        ShadowConfig.model_validate(data)

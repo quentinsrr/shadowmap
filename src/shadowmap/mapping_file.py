@@ -280,6 +280,8 @@ def _table(table: dict[str, Any]) -> CommentedMap:
         item.fa.set_flow_style()
         columns.append(item)
     node["columns"] = columns
+    if table.get("arrays"):
+        node["arrays"] = table["arrays"]
     return node
 
 

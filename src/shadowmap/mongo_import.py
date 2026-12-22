@@ -36,6 +36,7 @@ class _Fields:
         self.types: dict[str, set[str]] = {}
         self.present: dict[str, int] = {}
         self.required: set[str] = set()
+        self.arrays: set[str] = set()
         self.notes: list[str] = []
 
     def see(self, path: str, kind: str | None) -> None:
@@ -58,6 +59,8 @@ class _Fields:
         elif isinstance(value, dict):
             self.document(value, path + ".")
         elif isinstance(value, list):
+            if not any(path.startswith(a + ".") for a in self.arrays):
+                self.arrays.add(path)
             for item in value:
                 self._value(path, item)
             if not value:
@@ -76,6 +79,8 @@ class _Fields:
                 self.required.add(path)
             kinds = spec.get("bsonType", spec.get("type"))
             kinds = kinds if isinstance(kinds, list) else [kinds]
+            if "array" in kinds:
+                self.arrays.add(path)
             if "array" in kinds and isinstance(spec.get("items"), dict):
                 spec, kinds = spec["items"], [spec["items"].get("bsonType", spec["items"].get("type"))]
             if "object" in kinds and spec.get("properties"):
@@ -159,7 +164,17 @@ def draft_collections(text: str, database: str, taken: frozenset[str] = frozense
             columns.append(item)
         if not any(c["real"] == "_id" for c in columns):
             columns.insert(0, {"real": "_id", "fake": "_id", "type": "VARCHAR", "primary_key": True})
-        tables.append({"real": name, "fake": fake_t[name], "columns": columns})
+        table = {"real": name, "fake": fake_t[name], "columns": columns}
+        arrays = sorted(
+            a for a in fields.arrays if not any(a.startswith(o + ".") for o in fields.arrays if o != a)
+        )
+        arrays = [a for a in arrays if any(p == a or p.startswith(a + ".") for p in fields.types)]
+        if arrays:
+            table["arrays"] = arrays
+            for c in columns:
+                if any(c["real"] == a or c["real"].startswith(a + ".") for a in arrays):
+                    c.pop("nullable", None)
+        tables.append(table)
     schema = {"real": database, "fake": fake_s, "dialect": MONGODB, "tables": tables}
     out = {"version": 1, "seed": secrets.randbits(63), "real_dialect": "postgres", "schemas": [schema]}
     try:

@@ -12,7 +12,7 @@ from typing import Any
 
 import duckdb
 
-from .config import MONGODB, Column, ShadowConfig, TableKey
+from .config import MONGODB, Column, ShadowConfig, Table, TableKey
 from .errors import SynthesisError
 
 MAX_TRIES = 200
@@ -225,6 +225,7 @@ def _flat(config: ShadowConfig) -> ShadowConfig:
     data = config.model_dump()
     for s in data["schemas"]:
         for t in s["tables"]:
+            t["arrays"] = []
             for c in t["columns"]:
                 c["real"], c["fake"] = c["real"].replace(".", "__"), c["fake"].replace(".", "__")
     return ShadowConfig.model_validate(data)
@@ -238,16 +239,38 @@ def _json(value: Any) -> Any:
     return value
 
 
-def _document(columns: list[Column], row: tuple) -> dict[str, Any]:
-    doc: dict[str, Any] = {}
-    for c, value in zip(columns, row, strict=True):
-        *parents, leaf = c.fake.split(".")
-        level = doc
-        for p in parents:
-            level = level.setdefault(p, {})
-        if value is not None:
-            level[leaf] = _json(value)
-    return doc
+def _place(doc: dict[str, Any], path: list[str], value: Any) -> None:
+    *parents, leaf = path
+    for p in parents:
+        doc = doc.setdefault(p, {})
+    if value is not None:
+        doc[leaf] = _json(value)
+
+
+def _documents(table: Table, rows: list[tuple], seed: int) -> list[dict[str, Any]]:
+    """Nested documents; array fields get one to three elements drawn from the generated values."""
+    arrays = table.array_paths()
+    rng = random.Random(f"{seed}:{table.fake}:arrays")
+    out = []
+    for i, row in enumerate(rows):
+        doc: dict[str, Any] = {}
+        elements: dict[str, list[dict[str, Any]]] = {}
+        sizes = {real: rng.randint(1, 3) for real in arrays}
+        for j, c in enumerate(table.columns):
+            real = next((a for a in arrays if c.real == a or c.real.startswith(a + ".")), None)
+            if real is None:
+                _place(doc, c.fake.split("."), row[j])
+                continue
+            depth = real.count(".") + 1
+            items = elements.setdefault(real, [{} for _ in range(sizes[real])])
+            for k, item in enumerate(items):
+                value = rows[(i + k * 7919) % len(rows)][j]
+                _place(item, ["v", *c.fake.split(".")[depth:]], value)
+        for real, items in elements.items():
+            values = [item.get("v") for item in items if "v" in item]
+            _place(doc, arrays[real].split("."), values)
+        out.append(doc)
+    return out
 
 
 def build_database(
@@ -269,8 +292,8 @@ def build_database(
             target = collections / s.fake / f"{t.fake}.jsonl"
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("w", encoding="utf-8") as f:
-                for row in rows:
-                    f.write(json.dumps(_document(t.columns, row), ensure_ascii=False) + "\n")
+                for doc in _documents(t, rows, config.seed):
+                    f.write(json.dumps(doc, ensure_ascii=False) + "\n")
             counts[f"{s.fake}.{t.fake}"] = len(rows)
     return counts
 

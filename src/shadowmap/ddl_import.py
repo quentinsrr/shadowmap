@@ -83,6 +83,10 @@ class DraftMapping:
                     f"        fake: {t['fake']}",
                     "        rows: 100",
                 ]
+                if t.get("arrays"):
+                    lines.append(
+                        f"        arrays: {yaml.safe_dump(t['arrays'], default_flow_style=True).strip()}"
+                    )
                 lines.append("        columns:")
                 for c in t["columns"]:
                     flow = yaml.safe_dump(c, default_flow_style=True, sort_keys=False, width=10_000).strip()

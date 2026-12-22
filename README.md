@@ -154,7 +154,10 @@ The mapping of a database is drafted from sample documents or validators, one JS
 shadowmap import-ddl samples.json --dialect mongodb --default-schema shop
 ```
 
-The workspace holds mock collections in `mongo/<database>/<collection>.jsonl` (`mongoimport` reads them).
+A collection lists its array fields under `arrays` (real paths, such as `tags` or `lines` for `lines.sku` and
+`lines.qty`); drafts fill it from the samples. Arrays inside arrays are not supported.
+
+The workspace holds mock collections in `mongo/<database>/<collection>.jsonl` (`mongoimport` reads them). Array fields hold one to three elements.
 Review checks MongoDB files on their structure and translation; they are not executed on the mocks.
 
 ## Guarantees

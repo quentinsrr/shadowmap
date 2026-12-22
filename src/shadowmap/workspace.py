@@ -51,6 +51,8 @@ def manifest(config: ShadowConfig) -> dict:
         if schema.dialect == MONGODB:
             entry["store"] = MONGODB
             entry["file"] = f"mongo/{schema.fake}/{table.fake}.jsonl"
+            if table.arrays:
+                entry["arrays"] = sorted(table.array_paths().values())
         tables.append(entry)
     return {"generator": "shadowmap", "tables": tables}
 

@@ -149,6 +149,20 @@ class Table(Strict):
     fake: str
     rows: int = Field(100, ge=0, le=5_000_000)
     columns: list[Column] = Field(min_length=1)
+    arrays: list[str] = Field(
+        default_factory=list, description="MongoDB: real fields or sub-documents that hold arrays"
+    )
+
+    def array_paths(self) -> dict[str, str]:
+        """Real array path -> fake array path."""
+        out = {}
+        for path in self.arrays:
+            depth = path.count(".") + 1
+            for c in self.columns:
+                if c.real == path or c.real.startswith(path + "."):
+                    out[path] = ".".join(c.fake.split(".")[:depth])
+                    break
+        return out
 
     def column(self, real: str) -> Column | None:
         return next((c for c in self.columns if c.real.lower() == real.lower()), None)
@@ -349,6 +363,15 @@ class ShadowConfig(Strict):
                             raise ValueError(f"{t.real}.{r}: one real field has two fake names")
                     if c.references or c.derived_from:
                         raise ValueError(f"{t.real}.{c.real}: nested fields cannot reference other columns")
+                if t.arrays and s.dialect != MONGODB:
+                    raise ValueError(f"{s.real}.{t.real}: arrays need `dialect: mongodb`")
+                for path in t.arrays:
+                    if path not in t.array_paths():
+                        raise ValueError(f"{t.real}: array {path!r} is not a field of the collection")
+                    if any(o != path and path.startswith(o + ".") for o in t.arrays):
+                        raise ValueError(f"{t.real}: arrays inside arrays are not supported ({path!r})")
+                    if any(c.primary_key or c.unique for c in t.columns if c.real.startswith(path)):
+                        raise ValueError(f"{t.real}: a key cannot sit in an array ({path!r})")
                 for c in t.columns:
                     if "." not in c.real and c.real in prefixes:
                         raise ValueError(f"{t.real}.{c.real} is both a field and a sub-document")
