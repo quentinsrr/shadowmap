@@ -336,7 +336,7 @@ def test_engine_runs_find_and_aggregate(tmp_path):
     assert joined == [{"_id": 1, "n": 1, "big": "yes"}]
     assert run({"collection": "orders", "aggregate": [{"$count": "k"}]}) == [{"k": 3}]
     with pytest.raises(NotRunnable):
-        run({"collection": "orders", "aggregate": [{"$graphLookup": {}}]})
+        run({"collection": "orders", "aggregate": [{"$bucketAuto": {"groupBy": "$total", "buckets": 2}}]})
     with pytest.raises(QueryError):
         run({"collection": "missing", "find": {}})
     with pytest.raises(QueryError):
@@ -384,3 +384,32 @@ def test_mcp_run_mongo(project):  # noqa: F811
     assert call({"collection": "requests", "aggregate": [{"$out": "copy"}]})["isError"]
     refused = call({"collection": "tickets", "find": {}})
     assert refused["isError"] and "tickets" not in refused["content"][0]["text"]
+
+
+def test_engine_runs_buckets_graphs_windows_and_lookup_pipelines(tmp_path):
+    from shadowmap.mongo_eval import QueryError, run_query
+
+    base = tmp_path / "mongo" / "db"
+    base.mkdir(parents=True)
+    staff = [{"_id": 1, "boss": None, "pay": 10, "team": "a"}, {"_id": 2, "boss": 1, "pay": 30, "team": "a"},
+             {"_id": 3, "boss": 2, "pay": 20, "team": "b"}, {"_id": 4, "boss": 2, "pay": 20, "team": "a"}]  # fmt: skip
+    (base / "staff.jsonl").write_text("\n".join(json.dumps(d) for d in staff))
+
+    def run(*stages):
+        return run_query(tmp_path, json.dumps({"collection": "staff", "aggregate": list(stages)}))
+
+    buckets = run({"$bucket": {"groupBy": "$pay", "boundaries": [0, 15, 25], "default": "high"}})
+    assert buckets == [{"_id": 0, "count": 1}, {"_id": 15, "count": 2}, {"_id": "high", "count": 1}]
+    with pytest.raises(QueryError):
+        run({"$bucket": {"groupBy": "$pay", "boundaries": [0, 15]}})
+    chain = run({"$match": {"_id": 3}}, {"$graphLookup": {"from": "staff", "startWith": "$boss",
+                 "connectFromField": "boss", "connectToField": "_id", "as": "up", "depthField": "d"}})  # fmt: skip
+    assert [(u["_id"], u["d"]) for u in chain[0]["up"]] == [(2, 0), (1, 1)]
+    windows = run({"$setWindowFields": {"partitionBy": "$team", "sortBy": {"pay": 1}, "output": {
+        "running": {"$sum": "$pay", "window": {"documents": ["unbounded", "current"]}},
+        "rank": {"$rank": {}}, "prev": {"$shift": {"output": "$pay", "by": -1, "default": 0}}}}})  # fmt: skip
+    team_a = [(d["_id"], d["running"], d["rank"], d["prev"]) for d in windows if d["team"] == "a"]
+    assert team_a == [(1, 10, 1, 0), (4, 30, 2, 10), (2, 60, 3, 20)]
+    joined = run({"$match": {"_id": 2}}, {"$lookup": {"from": "staff", "let": {"me": "$_id"}, "as": "reports",
+                 "pipeline": [{"$match": {"$expr": {"$eq": ["$boss", "$$me"]}}}, {"$count": "n"}]}})  # fmt: skip
+    assert joined[0]["reports"] == [{"n": 2}]

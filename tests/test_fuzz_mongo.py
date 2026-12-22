@@ -140,6 +140,18 @@ class Generator:
                 out.append({"$addFields": {self.name(): {"$add": ["$cost", "$site.floor"]}}})
             elif r < 0.6:
                 out.append({"$sort": {self.rng.choice(NUMBERS): self.rng.choice([1, -1]), "_id": 1}})
+            elif r < 0.64:
+                out.append({"$setWindowFields": {"partitionBy": "$stage", "sortBy": {"cost": 1},
+                                                 "output": {f"w_{self.n}": {"$sum": "$cost", "window": {
+                                                     "documents": [self.rng.choice(["unbounded", -1]), "current"]}},
+                                                            f"r_{self.n}": {"$rank": {}}}}})  # fmt: skip
+                self.n += 1
+            elif r < 0.67:
+                out.append({"$bucket": {"groupBy": "$cost", "boundaries": [0, 5, 50], "default": 1000}})
+                grouped = True
+            elif r < 0.7 and self.rng.random() < 0.5:
+                out.append({"$lookup": {"from": "clients", "let": {"ref": "$client_ref"}, "as": f"joined_{self.n}",
+                            "pipeline": [{"$match": {"$expr": {"$eq": ["$_id", "$$ref"]}}}, {"$project": {"tier": 1}}]}})  # fmt: skip
             elif r < 0.7:
                 out.append({"$lookup": {"from": "clients", "localField": "client_ref", "foreignField": "_id",
                                         "as": f"joined_{self.n}"}})  # fmt: skip

@@ -99,17 +99,17 @@ def _comparable(a: Any, b: Any) -> bool:
 
 
 # ---- query filters --------------------------------------------------------------------------------
-def matches(doc: Any, query: dict, root: Any = None) -> bool:
-    root = doc if root is None else root
+def matches(doc: Any, query: dict, variables: dict[str, Any] | None = None) -> bool:
+    variables = variables or {}
     for key, cond in query.items():
         if key == "$and":
-            ok = all(matches(doc, q, root) for q in cond)
+            ok = all(matches(doc, q, variables) for q in cond)
         elif key == "$or":
-            ok = any(matches(doc, q, root) for q in cond)
+            ok = any(matches(doc, q, variables) for q in cond)
         elif key == "$nor":
-            ok = not any(matches(doc, q, root) for q in cond)
+            ok = not any(matches(doc, q, variables) for q in cond)
         elif key == "$expr":
-            ok = _truthy(evaluate(cond, doc, {}))
+            ok = _truthy(evaluate(cond, doc, variables))
         elif key == "$comment":
             ok = True
         elif key.startswith("$"):
@@ -405,10 +405,10 @@ def _operator(op: str, arg: Any, doc: Any, variables: dict[str, Any]) -> Any:
 
 
 # ---- accumulators ---------------------------------------------------------------------------------
-def _accumulate(op: str, arg: Any, docs: list[Any]) -> Any:
+def _accumulate(op: str, arg: Any, docs: list[Any], variables: dict[str, Any] | None = None) -> Any:
     if op == "$count":
         return len(docs)
-    values = [evaluate(arg, d, {}) for d in docs]
+    values = [evaluate(arg, d, variables or {}) for d in docs]
     if op == "$sum":
         return sum(v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool))
     if op == "$avg":
@@ -434,7 +434,7 @@ def _accumulate(op: str, arg: Any, docs: list[Any]) -> Any:
 
 
 # ---- stages ---------------------------------------------------------------------------------------
-def _project(docs: list[dict], spec: dict) -> list[dict]:
+def _project(docs: list[dict], spec: dict, variables: dict[str, Any] | None = None) -> list[dict]:
     flags = [v for k, v in spec.items() if v in (0, 1, True, False) and k != "_id"]
     excluding = bool(flags) and not any(flags)
     out = []
@@ -456,7 +456,7 @@ def _project(docs: list[dict], spec: dict) -> list[dict]:
                     if value is not _MISSING:
                         _set(new, k, value)
                 elif v not in (0, False):
-                    value = evaluate(v, doc, {})
+                    value = evaluate(v, doc, variables or {})
                     if value is not _MISSING:
                         _set(new, k, value)
         out.append(new)
@@ -477,6 +477,7 @@ class Engine:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._cache: dict[tuple[str | None, str], list[dict]] = {}
+        self.vars: dict[str, Any] = {}
 
     def collection(self, name: str, db: str | None) -> list[dict]:
         key = (db, name)
@@ -521,13 +522,13 @@ class Engine:
 
     def stage(self, name: str, arg: Any, docs: list[dict], db: str | None) -> list[dict]:
         if name == "$match":
-            return [d for d in docs if matches(d, arg)]
+            return [d for d in docs if matches(d, arg, self.vars)]
         if name == "$project":
-            return _project(docs, arg)
+            return _project(docs, arg, self.vars)
         if name in ("$addFields", "$set"):
             for d in docs:
                 for k, v in arg.items():
-                    value = evaluate(v, d, {})
+                    value = evaluate(v, d, self.vars)
                     if value is _MISSING:
                         _unset(d, k)
                     else:
@@ -549,7 +550,7 @@ class Engine:
         if name == "$group":
             groups: dict[str, tuple[Any, list[dict]]] = {}
             for d in docs:
-                key = evaluate(arg["_id"], d, {})
+                key = evaluate(arg["_id"], d, self.vars)
                 groups.setdefault(json.dumps(key, sort_keys=True), (key, []))[1].append(d)
             out = []
             for key, members in groups.values():
@@ -557,7 +558,7 @@ class Engine:
                 for field, acc in arg.items():
                     if field != "_id":
                         ((op, expr),) = acc.items()
-                        row[field] = _accumulate(op, expr, members)
+                        row[field] = _accumulate(op, expr, members, self.vars)
                 out.append(row)
             return out
         if name == "$sortByCount":
@@ -583,9 +584,25 @@ class Engine:
                     out.append(d)
             return out
         if name == "$lookup":
-            if "pipeline" in arg or "let" in arg:
-                raise NotRunnable("$lookup with a pipeline")
             foreign = self.collection(arg["from"], db)
+            if "pipeline" in arg:
+                saved = self.vars
+                for d in docs:
+                    candidates = foreign
+                    if "localField" in arg:
+                        local = get(d, arg["localField"])
+                        local = None if local is _MISSING else local
+                        target = {"$in": local} if isinstance(local, list) else local
+                        candidates = [
+                            f for f in foreign if _field_matches(get(f, arg["foreignField"]), target)
+                        ]
+                    bound = {k: evaluate(v, d, saved) for k, v in (arg.get("let") or {}).items()}
+                    self.vars = {**saved, **bound}
+                    try:
+                        d[arg["as"]] = self.pipeline(json.loads(json.dumps(candidates)), arg["pipeline"], db)
+                    finally:
+                        self.vars = saved
+                return docs
             for d in docs:
                 local = get(d, arg["localField"])
                 local = None if local is _MISSING else local
@@ -596,14 +613,118 @@ class Engine:
             expr = arg["newRoot"] if name == "$replaceRoot" else arg
             out = []
             for d in docs:
-                new = evaluate(expr, d, {})
+                new = evaluate(expr, d, self.vars)
                 if not isinstance(new, dict):
                     raise QueryError("the new root is not a document")
                 out.append(new)
             return out
         if name == "$facet":
             return [{k: self.pipeline(json.loads(json.dumps(docs)), v, db) for k, v in arg.items()}]
+        if name == "$bucket":
+            return self._bucket(arg, docs)
+        if name == "$graphLookup":
+            return self._graph(arg, docs, db)
+        if name == "$setWindowFields":
+            return self._windows(arg, docs)
         raise NotRunnable(f"stage {name}")
+
+    def _bucket(self, arg: dict, docs: list[dict]) -> list[dict]:
+        bounds = arg["boundaries"]
+        if len(bounds) < 2 or any(_cmp(a, b) >= 0 for a, b in zip(bounds, bounds[1:], strict=False)):
+            raise QueryError("$bucket boundaries must be sorted and distinct")
+        buckets: dict[int, list[dict]] = {}
+        for d in docs:
+            value = evaluate(arg["groupBy"], d, self.vars)
+            index = -1
+            for k in range(len(bounds) - 1):
+                if _comparable(value, bounds[k]) and _cmp(bounds[k], value) <= 0 < _cmp(bounds[k + 1], value):
+                    index = k
+            if index < 0 and "default" not in arg:
+                raise QueryError("a value falls outside the $bucket boundaries and there is no default")
+            buckets.setdefault(index, []).append(d)
+        output = arg.get("output") or {"count": {"$sum": 1}}
+        out = []
+        for index in sorted(buckets, key=lambda i: (i < 0, i)):
+            row = {"_id": bounds[index] if index >= 0 else arg["default"]}
+            for field, acc in output.items():
+                ((op, expr),) = acc.items()
+                row[field] = _accumulate(op, expr, buckets[index], self.vars)
+            out.append(row)
+        return out
+
+    def _graph(self, arg: dict, docs: list[dict], db: str | None) -> list[dict]:
+        foreign = self.collection(arg["from"], db)
+        if "restrictSearchWithMatch" in arg:
+            foreign = [f for f in foreign if matches(f, arg["restrictSearchWithMatch"], self.vars)]
+        max_depth = arg.get("maxDepth")
+        for d in docs:
+            start = evaluate(arg["startWith"], d, self.vars)
+            frontier = start if isinstance(start, list) else [start]
+            found: list[dict] = []
+            seen: set[str] = set()
+            depth = 0
+            while frontier and (max_depth is None or depth <= max_depth):
+                nxt = []
+                for f in foreign:
+                    key = json.dumps(f.get("_id"), sort_keys=True)
+                    if key in seen:
+                        continue
+                    if any(_equals(get(f, arg["connectToField"]), v) for v in frontier):
+                        seen.add(key)
+                        item = json.loads(json.dumps(f))
+                        if "depthField" in arg:
+                            _set(item, arg["depthField"], depth)
+                        found.append(item)
+                        value = get(f, arg["connectFromField"])
+                        if value is not _MISSING:
+                            nxt.extend(value if isinstance(value, list) else [value])
+                frontier, depth = nxt, depth + 1
+            d[arg["as"]] = found
+        return docs
+
+    def _windows(self, arg: dict, docs: list[dict]) -> list[dict]:
+        partitions: dict[str, list[dict]] = {}
+        for d in docs:
+            key = json.dumps(evaluate(arg.get("partitionBy"), d, self.vars), sort_keys=True, default=str)
+            partitions.setdefault(key, []).append(d)
+        sort = arg.get("sortBy")
+        out = []
+        for members in partitions.values():
+            if sort:
+                members = _sort(members, sort)
+            keys = [tuple(_key(get(m, k)) for k in sort) for m in members] if sort else []
+            for i, d in enumerate(members):
+                for field, spec in arg["output"].items():
+                    ((op, expr),) = ((k, v) for k, v in spec.items() if k != "window")
+                    _set(d, field, self._window_value(op, expr, spec.get("window"), members, keys, i))
+            out.extend(members)
+        return out
+
+    def _window_value(self, op: str, expr: Any, window: Any, members: list[dict], keys: list, i: int) -> Any:
+        if op in ("$rank", "$denseRank", "$documentNumber"):
+            if not keys:
+                raise QueryError(f"{op} needs sortBy")
+            if op == "$documentNumber":
+                return i + 1
+            if op == "$rank":
+                return next(j for j in range(len(keys)) if keys[j] == keys[i]) + 1
+            return len(dict.fromkeys(keys[: i + 1]))
+        if op == "$shift":
+            j = i + expr["by"]
+            if 0 <= j < len(members):
+                return evaluate(expr["output"], members[j], self.vars)
+            return evaluate(expr.get("default"), members[i], self.vars)
+        if op not in ("$sum", "$avg", "$min", "$max", "$count", "$push", "$first", "$last", "$addToSet"):
+            raise NotRunnable(f"window operator {op}")
+        lo, hi = 0, len(members) - 1
+        if window:
+            if set(window) != {"documents"}:
+                raise NotRunnable("range windows")
+            bounds = []
+            for b, edge in zip(window["documents"], (0, len(members) - 1), strict=True):
+                bounds.append(edge if b == "unbounded" else i if b == "current" else i + int(b))
+            lo, hi = max(bounds[0], 0), min(bounds[1], len(members) - 1)
+        return _accumulate(op, expr, members[lo : hi + 1] if lo <= hi else [], self.vars)
 
 
 def run_query(workspace: Path, text: str) -> list[dict]:
