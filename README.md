@@ -12,20 +12,30 @@ produces on a local DuckDB, then translates it back (`reverse`).
         +---- replay (dry-run) <-- contracts <-----+
 ```
 
-## Install
+## Quick start
 
-Linux, Python 3.11+. From a clone of this repository:
+Linux, Python 3.11+.
 
 ```bash
-./install.sh            # own environment in ~/.local/share/shadowmap, command in ~/.local/bin, menu entry
-./install.sh --uninstall
+curl -fsSL https://raw.githubusercontent.com/quentinsrr/shadowmap/main/install.sh | bash
 ```
 
-Then open **shadowmap** from the applications menu, or run `shadowmap gui`: the page opens in your browser
-and manages every project (create from DDL, add databases, generate, review, rename, settings).
-`shadowmap agent` and `shadowmap sandbox` also need `bubblewrap` and `socat` (`sudo apt install bubblewrap socat`).
+The installer creates its own environment in `~/.local/share/shadowmap` (from the system Python), the
+`shadowmap` command in `~/.local/bin` and a **shadowmap** entry in the applications menu, then checks the
+machine (`shadowmap doctor`). From a clone, run `./install.sh`; `./install.sh --uninstall` removes it all and
+leaves your projects alone.
 
-For development: `pip install -e ".[dev]"` in a virtual environment, then `pytest`.
+Then open **shadowmap** from the menu, or run `shadowmap gui`. The page guides each step:
+
+1. **Projects → New project**: a name, a private folder, the DDL of each database with its dialect, and
+   optionally the real SQL files.
+2. **Mapping**: give the placeholder fake names (`t01`, `c01`…) readable names that reveal nothing.
+3. **Overview → Generate**: builds the workspace the agent will see.
+4. **Settings → Agent**: the agent's command and the hosts it may reach (its model API), then
+   **Overview → Start in a terminal**.
+5. **Review**: what the agent changed, checked and translated back; **Apply** writes it to the real files.
+
+Run the page and every real-side command in your own terminal or from the menu, never from inside an agent.
 
 ## Demo
 
@@ -65,12 +75,13 @@ every section of the file.
 | `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
 | `import-ddl` | add the schemas of another database, with its dialect | no |
 | `projects` | list, `add` or `remove` the projects known to this machine (paths only) | no |
+| `doctor` | check Python, the sandbox (bubblewrap, user namespaces), socat and a terminal | no |
 | `gui` | local web page: overview (workspace, leak guard limits, regenerate, query coverage), review and apply (filters, diff, side by side, checks), mapping renames with checks, project settings and interface preferences | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
 | `validate` | leak scan, then contracts on tables or queries | yes |
 | `replay` | shadow check, translation, gates; executes nothing | **no** |
-| `agent` | run a coding agent isolated: workspace, own home, model API only | yes |
+| `agent` | run a coding agent isolated: workspace, own home, model API only; default command `agent.command` | yes |
 | `sandbox` | run a command that only sees the workspace, without network | yes |
 | `env-wrap` | run a command with mock variables only, files stay readable | yes |
 | `serve-mcp` | MCP over stdio: `describe_schema`, `run_query`, `validate_query`, `slice` | yes |

@@ -11,7 +11,9 @@ It shows real names, so it runs only on the user's machine:
 from __future__ import annotations
 
 import json
+import re
 import secrets
+import subprocess
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -24,6 +26,8 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
+from .doctor import checks as doctor_checks
+from .doctor import in_terminal, shadowmap_argv
 from .errors import ConfigError, ShadowmapError
 from .mapping_file import Conflict, MappingFile
 from .project import REFUSAL, Context, agent_session, guard_warnings
@@ -34,6 +38,7 @@ from .workspace import MANIFEST
 MAX_BODY = 1 << 20
 TOKEN_HEADER = "X-Shadowmap-Token"
 PROJECT_HEADER = "X-Shadowmap-Project"
+PLACEHOLDER = re.compile(r"^(s\d+|t\d{2,}|c\d{2,})$")
 
 
 def _item(item: FileReview, workspace: Path) -> dict[str, Any]:
@@ -97,7 +102,7 @@ class ProjectView:
         for schema in config.schemas:
             dialect = config.schema_dialect(schema)
             databases[dialect] = databases.get(dialect, 0) + len(schema.tables)
-        return {
+        status = {
             "version": __version__,
             "mapping": {
                 "path": str(self.mapping_path),
@@ -114,10 +119,75 @@ class ProjectView:
             "fake_tables": sorted(t.fake for _, t in config.tables.values()),
             "workspace": workspace,
             "guard": guard_warnings(ctx.guard()),
+            "agent": {"command": config.agent.command, "hosts": config.agent.hosts},
         }
+        status["steps"] = self.steps(status, config)
+        return status
 
     def review(self) -> list[dict[str, Any]]:
         return [_item(i, self.workspace) for i in self.context().review(self.workspace)]
+
+    def steps(self, status: dict[str, Any], config: Any) -> list[dict[str, Any]]:
+        """What is done and what comes next, in order."""
+
+        def step(name: str, view: str, state: str, detail: str) -> dict[str, Any]:
+            return {"name": name, "view": view, "state": state, "detail": detail}
+
+        names = self.mapping.rows()["rows"]
+        risky = sum(1 for r in names if r["warnings"])
+        placeholders = sum(1 for r in names if PLACEHOLDER.match(r["fake"]))
+        if risky:
+            mapping = step("Mapping", "mapping", "warn", f"{risky} fake name(s) may reveal the real one")
+        elif placeholders:
+            detail = (
+                f"{placeholders} placeholder name(s) like t01: rename them so the agent reads clear names"
+            )
+            mapping = step("Mapping", "mapping", "todo", detail)
+        else:
+            mapping = step("Mapping", "mapping", "done", "fake names checked")
+
+        queries = status["mapping"]["queries"]
+        if isinstance(queries, str):
+            sources = step("Real query files", "sources", "warn", queries)
+        elif queries:
+            sources = step("Real query files", "sources", "done", f"{queries} file(s)")
+        else:
+            sources = step("Real query files", "sources", "todo", "optional: the SQL the agent will work on")
+
+        ws = status["workspace"]
+        if not ws["generated"]:
+            workspace = step("Workspace", "overview", "todo", "generate it")
+        elif ws.get("stale"):
+            workspace = step("Workspace", "overview", "warn", "older than the mapping: regenerate it")
+        else:
+            workspace = step("Workspace", "overview", "done", "up to date")
+
+        broken = [c for c in doctor_checks() if c.required and not c.ok]
+        fixes = "; ".join(f"{c.name}: {c.fix}" for c in broken)
+        machine = step("Machine", "settings", "warn" if broken else "done", fixes or "sandbox ready")
+
+        ready = bool(config.agent.command and config.agent.hosts)
+        detail = "ready to start" if ready else "set its command and the hosts it may reach in Settings"
+        agent = step("Agent", "settings", "done" if ready else "todo", detail)
+        return [mapping, sources, workspace, machine, agent]
+
+    def start_agent(self) -> dict[str, Any]:
+        ctx = self.context()
+        if not (self.workspace / MANIFEST).is_file():
+            raise ConfigError("generate the workspace first")
+        if not ctx.config.agent.command:
+            raise ConfigError("set the agent command in Settings first")
+        argv = [*shadowmap_argv(), "agent", "-c", str(self.mapping_path), "-w", str(self.workspace)]
+        command = in_terminal(argv, f"agent · {self.workspace.name}")
+        subprocess.Popen(  # noqa: S603 - fixed program, arguments from the user's own mapping
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            cwd=str(self.workspace),
+        )
+        return {"started": True, "terminal": command[0]}
 
     # ---- write ---------------------------------------------------------------------------------
     def apply(self, names: list[str]) -> list[str]:
@@ -256,6 +326,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             "/api/review": lambda: project().review(),
             "/api/mapping": lambda: project().mapping.rows(),
             "/api/settings": lambda: project().mapping.settings(),
+            "/api/doctor": lambda: [c.to_dict() for c in doctor_checks()],
         }
 
     def post_routes(project: Callable[[], ProjectView], data: dict[str, Any]) -> dict[str, Callable[[], Any]]:
@@ -271,6 +342,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             "/api/mapping": lambda: project().rename(list(data.get("changes", [])), version),
             "/api/settings": lambda: project().save_settings(dict(data.get("values", {})), version),
             "/api/databases/import": lambda: project().import_ddl(data),
+            "/api/agent/start": lambda: project().start_agent(),
         }
 
     class Handler(BaseHTTPRequestHandler):

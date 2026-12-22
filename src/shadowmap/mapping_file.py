@@ -22,7 +22,7 @@ from .errors import ConfigError, ShadowmapError
 
 #: Dialects offered in the interface; any dialect sqlglot knows is accepted in the file.
 DIALECTS = ("postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift")
-LISTS = ("safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts")
+LISTS = ("safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts", "agent.command")
 
 
 class Conflict(ShadowmapError):
@@ -193,6 +193,7 @@ class MappingFile:
                 "agent.markers": config.agent.markers,
                 "agent.hosts": config.agent.hosts,
                 "agent.env": config.agent.env,
+                "agent.command": config.agent.command,
             },
         }
 

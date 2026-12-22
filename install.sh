@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
 # Install shadowmap for the current user, in its own Python environment.
 #
-#   ./install.sh               install or upgrade from this folder
+#   ./install.sh               install or upgrade, from this folder when it is a clone of shadowmap
 #   ./install.sh --uninstall   remove the environment, the command and the menu entry
+#
+# Without a clone:
+#   curl -fsSL https://raw.githubusercontent.com/quentinsrr/shadowmap/main/install.sh | bash
 #
 # Nothing is installed system-wide and nothing goes into another Python environment.
 # Your projects, mappings and workspaces are never touched.
 set -euo pipefail
 
-SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ARCHIVE="https://github.com/quentinsrr/shadowmap/archive/refs/heads/main.tar.gz"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
+if grep -qs '^name = "shadowmap"' "$HERE/pyproject.toml"; then
+    SOURCE="$HERE"            # a clone: install what is in it
+else
+    SOURCE="${SHADOWMAP_SOURCE:-$ARCHIVE}"   # piped from curl: install the published version
+fi
 PREFIX="${SHADOWMAP_HOME:-$HOME/.local/share/shadowmap}"
 BIN="${SHADOWMAP_BIN:-$HOME/.local/bin}"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -25,7 +34,6 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     exit 0
 fi
 [[ $# -eq 0 ]] || fail "unknown option $1 (use --uninstall or nothing)"
-[[ -f "$SOURCE/pyproject.toml" ]] || fail "run this script from the shadowmap folder"
 
 # A Python 3.11 or newer: the system one first, so that no conda/mamba environment is involved.
 PYTHON="${SHADOWMAP_PYTHON:-}"
@@ -39,6 +47,7 @@ for candidate in /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /us
     fi
 done
 [[ -n "$PYTHON" ]] || fail "Python 3.11 or newer is needed (sudo apt install python3 python3-venv)"
+say "Source: $SOURCE"
 say "Python: $PYTHON ($("$PYTHON" -c 'import platform; print(platform.python_version())'))"
 
 mkdir -p "$PREFIX" "$BIN" "$APPS"
@@ -79,4 +88,5 @@ command -v socat >/dev/null || missing+=(socat)
 if [[ ${#missing[@]} -gt 0 ]]; then
     say "note: \`shadowmap agent\` and \`shadowmap sandbox\` also need: sudo apt install ${missing[*]}"
 fi
+"$BIN/shadowmap" doctor || say "note: fix the lines above before starting an agent (the page works without them)."
 say "Start: shadowmap gui   (or the shadowmap entry of your applications menu)"

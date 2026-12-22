@@ -151,6 +151,13 @@ dialog.wide { min-width: 640px; }
 .project .name { font-weight: 600; }
 .project .paths { grid-column: 1; color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
 .project .acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 6px; }
+.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.steps li { display: grid; grid-template-columns: 28px 160px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.steps li:last-child { border-bottom: 0; }
+.steps .dot { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--hover); color: var(--muted); }
+.steps .done .dot { background: var(--good-bg); color: var(--good); }
+.steps .warn .dot { background: var(--warn-bg); color: var(--warn); }
+.steps .todo .dot { background: var(--accent); color: var(--accent-text); }
 @media (max-width: 800px) { .app { grid-template-columns: 1fr; } aside { flex-direction: row; overflow: auto; } aside footer, .brand small { display: none; } .split, .form { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -298,6 +305,21 @@ function dialectSelect(dialects, value, withDefault) {
   box.value = value || "";
   return box;
 }
+function splitArgs(text) {
+  // Shell-like words: spaces separate, quotes group, backslash escapes.
+  const out = []; let word = null, quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = null; else if (c === "\\" && quote === '"' && i + 1 < text.length) word += text[++i]; else word += c; continue; }
+    if (c === "'" || c === '"') { quote = c; word = word ?? ""; }
+    else if (c === "\\" && i + 1 < text.length) { word = (word ?? "") + text[++i]; }
+    else if (/\s/.test(c)) { if (word !== null) { out.push(word); word = null; } }
+    else word = (word ?? "") + c;
+  }
+  if (quote) throw new Error("unclosed quote");
+  if (word !== null) out.push(word);
+  return out;
+}
 const DIALECTS = ["postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift"];
 function badge(text, kind = "") { return el("span", { class: "badge " + kind }, text); }
 function when(iso) { return iso ? new Date(iso).toLocaleString() : "—"; }
@@ -374,6 +396,24 @@ views.overview = async () => {
   $("count-mapping").textContent = s.mapping.risky || "";
   const ws = s.workspace, m = s.mapping;
   const out = [head("Overview", m.path, el("button", { class: "btn", onclick: () => go("overview") }, "Refresh"))];
+  const marks = { done: "✓", warn: "!", todo: "" };
+  const steps = el("ol", { class: "steps" }, s.steps.map((st, i) => el("li", { class: st.state },
+    el("span", { class: "dot" }, marks[st.state] || String(i + 1)), el("strong", {}, st.name), el("span", { class: st.state === "warn" ? "warn" : "muted" }, st.detail),
+    st.state !== "done" && st.view !== "overview" ? el("button", { class: "btn small", onclick: () => go(st.view) }, "Open") : el("span"))));
+  const todo = s.steps.filter(st => st.state !== "done").length;
+  out.push(el("section", { class: "card" }, el("header", {}, el("h2", {}, "Next steps"), el("div", { class: "spacer" }),
+    todo ? badge(`${todo} to do`, "warn") : badge("all set", "good")), el("div", { class: "body" }, steps)));
+  const agentReady = s.agent.command.length && ws.generated;
+  out.push(card("Agent", el("div", {},
+    s.agent.command.length ? el("dl", { class: "kv" },
+      el("dt", {}, "Command"), el("dd", { class: "mono" }, s.agent.command.join(" ")),
+      el("dt", {}, "Reachable hosts"), el("dd", {}, s.agent.hosts.length ? s.agent.hosts.join(", ") : badge("none: the agent runs offline", "warn")))
+      : el("p", { class: "muted" }, "Set the agent command and the hosts it may reach in Settings."),
+    el("p", { class: "help muted" }, "The agent opens in a terminal, inside the sandbox: it sees only the workspace, its own home and the allowed hosts. Review its work here when it is done.")),
+    el("button", { class: "btn primary", disabled: !agentReady || undefined, onclick: async () => {
+      try { await call("/api/agent/start", {}); toast("The agent is starting in a new terminal window", "good"); }
+      catch (e) { toast(e.message, "bad"); }
+    } }, "Start in a terminal")));
   if (ws.generated && ws.stale)
     out.push(el("div", { class: "notice warn" }, "The mapping changed after the workspace was generated: the agent still sees the old names.",
              el("div", { class: "spacer" }), el("button", { class: "btn", onclick: () => regenerate("", 1) }, "Regenerate now")));
@@ -637,6 +677,8 @@ views.settings = async () => {
   const areas = {};
   for (const k of ["safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts"])
     areas[k] = el("textarea", { spellcheck: "false", rows: Math.max(3, v[k].length + 1) }, lines(v[k]));
+  const agentCommand = el("input", { type: "text", value: v["agent.command"].map(shq).join(" "), placeholder: "e.g. my-agent --flag", spellcheck: "false" });
+  agentCommand.style.width = "100%";
   const agentEnv = el("textarea", { spellcheck: "false", rows: Math.max(3, Object.keys(v["agent.env"]).length + 1) }, Object.entries(v["agent.env"]).map(([k, x]) => `${k}=${x}`).join("\n"));
   const project = el("div", { class: "form" },
     field("Seed", el("div", { class: "mono", }, String(s.seed)), "Read only: changing it changes every pseudonym and the synthetic data. Edit the file if you really mean it."),
@@ -645,22 +687,27 @@ views.settings = async () => {
     field("Real .env file", envFile, "Read only to check that its values never leak. Relative to the mapping file."),
     field("Safe identifiers", areas.safe_identifiers, "Aliases the agent may see as they are, one per line."),
     field("Safe literals", areas.safe_literals, "Literals the agent may see as they are, one per line."),
-    field("Allowed terms", areas.allow_terms, "Real names the text scanner ignores (common words), one per line."),
-    field("Agent markers", areas["agent.markers"], "Environment variables set by your coding agent: real-side commands refuse to run when one is present."),
+    field("Allowed terms", areas.allow_terms, "Real names the text scanner ignores (common words), one per line."));
+  const agentForm = el("div", { class: "form" },
+    field("Agent command", agentCommand, "Program and arguments of your coding agent, as you would type them. It runs inside the sandbox."),
     field("Agent hosts", areas["agent.hosts"], "Hosts the sandboxed agent may reach over HTTPS, one per line. Empty: offline."),
-    field("Agent environment", agentEnv, "Extra variables inside the agent sandbox, NAME=value per line. Never put a real secret here."));
-  const saveProject = el("button", { class: "btn primary", onclick: async () => {
+    field("Agent environment", agentEnv, "Extra variables inside the agent sandbox, NAME=value per line. Never put a real secret here."),
+    field("Agent markers", areas["agent.markers"], "Environment variables set by your coding agent: real-side commands refuse to run when one is present."));
+  const saveAll = async () => {
     const env = {};
     for (const line of list(agentEnv.value)) {
       const i = line.indexOf("=");
       if (i < 1) { toast(`Agent environment: "${line}" is not NAME=value`, "bad"); return; }
       env[line.slice(0, i).trim()] = line.slice(i + 1);
     }
-    const values = { real_dialect: dialect.value, mask_numbers: mask.checked, real_env_file: envFile.value.trim(), "agent.env": env };
+    let command;
+    try { command = splitArgs(agentCommand.value); } catch (e) { toast("Agent command: " + e.message, "bad"); return; }
+    const values = { real_dialect: dialect.value, mask_numbers: mask.checked, real_env_file: envFile.value.trim(), "agent.env": env, "agent.command": command };
     for (const [k, a] of Object.entries(areas)) values[k] = list(a.value);
     try { await call("/api/settings", { values, version: s.version }); toast("Settings saved. Regenerate the workspace to apply them.", "good"); go("settings", true); }
     catch (e) { toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page first." : e.message, "bad"); }
-  } }, "Save settings");
+  };
+  const saveButton = () => el("button", { class: "btn primary", onclick: saveAll }, "Save settings");
 
   const theme = seg([["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs.theme, x => { prefs.theme = x; savePrefs(); });
   const view = seg([["diff", "Diff"], ["split", "Side by side"], ["checks", "Checks"]], prefs.reviewView, x => { prefs.reviewView = x; savePrefs(); });
@@ -675,8 +722,12 @@ views.settings = async () => {
     field("Expand files", el("label", { class: "switch" }, expand, "Open every file in the review")),
     field("Refresh the review", refresh, "Reload the review while you watch the agent work. Paused while a dialog is open."),
     field("Reset", el("button", { class: "btn", onclick: () => { prefs = { ...DEFAULT_PREFS }; savePrefs(); go("settings", true); } }, "Restore defaults")));
+  const checks = await call("/api/doctor");
+  const system = el("ul", { class: "checks" }, checks.map(c => el("li", {},
+    badge(c.ok ? "ok" : c.required ? "missing" : "optional", c.ok ? "good" : c.required ? "bad" : "warn"),
+    el("span", {}, c.name), el("span", { class: "muted mono" }, c.ok ? c.detail : c.fix))));
   fill(page, head("Settings", "Project settings are saved in the mapping file; interface preferences stay in this browser."),
-    card("Project", project, saveProject), card("Interface", interface_),
+    card("Agent", agentForm, saveButton()), card("Project", project, saveButton()), card("Machine", el("div", {}, system, command("doctor"))), card("Interface", interface_),
     card("Keyboard", el("dl", { class: "kv" }, el("dt", {}, el("kbd", {}, "1"), "–", el("kbd", {}, "6")), el("dd", {}, "Overview, Review, Mapping, Sources, Settings, Projects"),
       el("dt", {}, el("kbd", {}, "R")), el("dd", {}, "Refresh the current view"), el("dt", {}, el("kbd", {}, "Ctrl"), "+", el("kbd", {}, "S")), el("dd", {}, "Save the mapping"))));
 };

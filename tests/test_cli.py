@@ -254,3 +254,28 @@ def test_projects_and_import_ddl(project, tmp_path):
     run("projects", "add", "shop", code=2)
     run("projects", "remove", "shop")
     assert "no project yet" in run("projects")
+
+
+def test_doctor_and_default_agent_command(project, monkeypatch):
+    from shadowmap import doctor
+
+    monkeypatch.setattr(doctor, "_sandbox_works", lambda: (False, "blocked"))
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
+    out = run("doctor", code=1)
+    assert "FAIL  Sandbox (bubblewrap): blocked" in out and "apparmor_restrict_unprivileged_userns" in out
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    assert "no agent command" in run("agent", "-w", ws, code=2)
+
+
+def test_terminal_command(monkeypatch):
+    from shadowmap import doctor
+
+    monkeypatch.setenv("TERMINAL", "kitty")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    cmd = doctor.in_terminal(["shadowmap", "agent", "-w", "my ws"])
+    assert cmd[:3] == ["/usr/bin/kitty", "bash", "-c"] and "'my ws'" in cmd[3]
+    monkeypatch.delenv("TERMINAL")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    with pytest.raises(OSError):
+        doctor.in_terminal(["x"])

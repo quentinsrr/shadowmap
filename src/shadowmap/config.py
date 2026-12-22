@@ -186,6 +186,9 @@ class AgentProfile(Strict):
     markers: list[str] = Field(default_factory=list, description="Env vars set by the agent in its commands")
     hosts: list[str] = Field(default_factory=list, description="Hosts the agent may reach over HTTPS")
     env: dict[str, str] = Field(default_factory=dict, description="Extra variables inside the agent sandbox")
+    command: list[str] = Field(
+        default_factory=list, description="Agent program and arguments, run by `agent`"
+    )
 
 
 class OutputColumn(Strict):

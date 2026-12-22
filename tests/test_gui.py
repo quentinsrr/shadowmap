@@ -2,6 +2,7 @@ import http.client
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -265,3 +266,31 @@ def test_name_warnings():
     assert name_warnings("orders", "orders")
     assert not name_warnings("tbl_clients", "customers")
     assert not name_warnings("date_inscription", "signup_date")
+
+
+def test_steps_and_agent_start(served, monkeypatch):
+    call, _, _ = served
+    steps = {s["name"]: s for s in call("/api/status")[1]["steps"]}
+    assert steps["Workspace"]["state"] == "done" and steps["Agent"]["state"] == "todo"
+    assert call("/api/agent/start", {})[1]["error"] == "set the agent command in Settings first"
+    version = call("/api/settings")[1]["version"]
+    values = {"agent.command": ["my-agent", "--flag"], "agent.hosts": ["api.example.com"]}
+    assert call("/api/settings", {"version": version, "values": values})[0] == 200
+    assert call("/api/settings")[1]["values"]["agent.command"] == ["my-agent", "--flag"]
+    started = []
+    fake = SimpleNamespace(Popen=lambda cmd, **kw: started.append((cmd, kw)), DEVNULL=-3)
+    monkeypatch.setattr("shadowmap.gui.subprocess", fake)  # only the page's own launches
+    monkeypatch.setattr("shadowmap.doctor.find_terminal", lambda: ["/usr/bin/xterm", "-e"])
+    status, out = call("/api/agent/start", {})
+    assert status == 200, out
+    cmd, kw = started[0]
+    assert cmd[:4] == ["/usr/bin/xterm", "-e", "bash", "-c"] and kw["start_new_session"]
+    assert " -m shadowmap agent -c " in cmd[4] and "Press Enter" in cmd[4]
+    steps = {s["name"]: s for s in call("/api/status")[1]["steps"]}
+    assert steps["Agent"]["state"] == "done"
+
+
+def test_doctor_endpoint(served):
+    call, _, _ = served
+    status, checks = call("/api/doctor", name="")
+    assert status == 200 and {c["name"] for c in checks} >= {"Python", "Sandbox (bubblewrap)", "socat"}

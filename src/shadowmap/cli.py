@@ -461,6 +461,22 @@ def gui(
         state.unlink(missing_ok=True)
 
 
+@command(real_side=False)
+def doctor() -> None:
+    """Check that this machine can run shadowmap and its sandboxed agent."""
+    from .doctor import checks
+
+    failed = False
+    for check in checks():
+        mark = "ok  " if check.ok else ("FAIL" if check.required else "warn")
+        typer.echo(f"{mark}  {check.name}: {check.detail}")
+        if not check.ok:
+            typer.echo(f"      fix: {check.fix}")
+            failed |= check.required
+    if failed:
+        raise typer.Exit(1)
+
+
 projects_app = typer.Typer(help="Projects known to this machine (paths only).", no_args_is_help=False)
 app.add_typer(projects_app, name="projects")
 
@@ -534,7 +550,9 @@ def import_ddl(
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
 def agent(
-    argv: Annotated[list[str], typer.Argument(help="Agent command, after --")],
+    argv: Annotated[
+        list[str] | None, typer.Argument(help="Agent command, after --; default: agent.command")
+    ] = None,
     config: ConfigOpt = DEFAULT_CONFIG,
     workspace: WorkspaceOpt = DEFAULT_WORKSPACE,
     allow_host: Annotated[
@@ -547,6 +565,9 @@ def agent(
     guard = ctx.guard()
     _warn(guard)
     guard.enforce(guard.scan_tree(workspace))
+    argv = argv or ctx.config.agent.command
+    if not argv:
+        raise ConfigError("no agent command: give it after --, or set agent.command in the mapping")
     program = shutil.which(argv[0])
     if program is None:
         raise ConfigError(f"{argv[0]} not found")

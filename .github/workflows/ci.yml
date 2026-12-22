@@ -20,3 +20,9 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+      - name: installer, in a throwaway home
+        run: |
+          bash -n install.sh
+          HOME="$RUNNER_TEMP/home" SHADOWMAP_PYTHON="$(command -v python)" ./install.sh || true
+          "$RUNNER_TEMP/home/.local/bin/shadowmap" --help > /dev/null
+          HOME="$RUNNER_TEMP/home" ./install.sh --uninstall
