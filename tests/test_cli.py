@@ -42,6 +42,30 @@ def test_end_to_end(project):
     run("generate", "-o", ws, "--force")
 
 
+def test_review_and_apply(project):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    assert "0 changed" in run("review", "-w", ws)
+    query = ws / "sql" / "monthly_revenue.sql"
+    query.write_text(query.read_text().replace("<> 'cancelled'", "= 'shipped'"))
+    (ws / "sql" / "orders_per_state.sql").write_text(
+        "SELECT state, COUNT(*) AS n FROM shop.orders GROUP BY state"
+    )
+    (ws / "sql" / "broken.sql").write_text("SELECT nope FROM shop.orders")
+    (ws / "sql" / "top_customers.sql").unlink()
+    out = run("review", "-w", ws, code=1)  # one file fails its checks
+    assert "4 changed" in out and "== DELETED  top_customers.sql" in out
+    assert "+    c.statut_commande = 'EXPEDIEE'" in out and "FAIL" in out
+    run("review", "-w", ws, "--apply", "--yes", code=1)
+    real = project / "private" / "sql"
+    assert "statut_commande = 'EXPEDIEE'" in (real / "monthly_revenue.sql").read_text()
+    assert "boutique_prod.tbl_commandes" in (real / "orders_per_state.sql").read_text()
+    assert not (real / "broken.sql").exists() and (real / "top_customers.sql").exists()
+    (ws / "sql" / "broken.sql").unlink()
+    out = run("review", "-w", ws)  # applied files now match the baseline
+    assert "== MODIFIED" not in out and "== NEW" not in out
+
+
 def test_sliced_workspace(project):
     ws = project / "ws"
     run("generate", "-o", ws, "--table", "products", "--depth", "0")
@@ -111,6 +135,7 @@ def test_real_side_commands_refuse_to_run_under_an_agent(project, monkeypatch):
         ["init", "x.yaml"],
         ["slice", "--table", "orders"],
         ["agent", "-w", ws, "--", "true"],
+        ["review", "-w", ws],
     ):
         assert "agent session is detected" in run(*args, code=2)
     out = run("validate", "-w", ws)  # agent-safe: fake names only, and no warning naming real things

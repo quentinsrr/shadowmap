@@ -31,6 +31,7 @@ from .mcp_server import McpServer
 from .proxy import AllowlistProxy
 from .pseudonyms import PseudonymStore
 from .replay import DryRunReplayExecutor, prepare
+from .review import mark_applied, review, save_baseline
 from .rewriter import Rewriter
 from .sandbox import run_sandboxed, sandbox_command
 from .synth_db import open_sandbox
@@ -111,13 +112,16 @@ class Context:
             typer.echo(f"warning: real names too common to be searched in text files: {names}", err=True)
         return guard
 
-    def queries(self) -> dict[str, str]:
-        out: dict[str, str] = {}
+    def query_paths(self) -> dict[str, Path]:
+        out: dict[str, Path] = {}
         for path in sql_files(self.config, self.base):
             if path.stem in out:
                 raise ConfigError(f"two query files are named {path.stem!r}")
-            out[path.stem] = path.read_text(encoding="utf-8")
+            out[path.stem] = path
         return out
+
+    def queries(self) -> dict[str, str]:
+        return {stem: path.read_text(encoding="utf-8") for stem, path in self.query_paths().items()}
 
     def queries_within(self, tables: set[TableKey]) -> dict[str, str]:
         """Queries whose every table is available."""
@@ -242,6 +246,8 @@ def generate(
     guard = ctx.guard()
     counts = build_workspace(scope, out, ctx.base, guard.real_values, queries, ctx.rewriter, guard, force)
     ctx.rewriter.store.save()
+    paths = ctx.query_paths()
+    save_baseline(ctx.base, out, {stem: paths[stem] for stem in queries}, ctx.rewriter)
     for name, n in counts.items():
         typer.echo(f"{name}: {n} rows")
     typer.echo(f"{len(queries)} query file(s), leak scan passed, workspace ready: {out}")
@@ -401,6 +407,48 @@ def sandbox(
     guard.enforce(guard.scan_tree(workspace))
     env = wrapped_env(ctx.config, guard.real_values)
     raise typer.Exit(run_sandboxed(sandbox_command(argv, workspace, ctx.base, env, ro or (), rw or (), net)))
+
+
+@command("review")
+def review_(
+    config: ConfigOpt = DEFAULT_CONFIG,
+    workspace: WorkspaceOpt = DEFAULT_WORKSPACE,
+    apply: Annotated[bool, typer.Option("--apply", help="Write accepted files to the real project")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="With --apply: do not ask for each file")] = False,
+) -> None:
+    """Review the agent's work: changed files, checks, real translation and diff. The output is private."""
+    ctx = Context.load(config)
+    guard = ctx.guard()
+    guard.enforce(guard.scan_tree(workspace))
+    scope = ctx.scope(workspace)
+    paths = list(ctx.query_paths().values())
+    new_dir = paths[0].parent if paths else ctx.base / "sql"
+    with open_sandbox(_database(workspace), scope) as con:
+        items = review(scope, ctx.rewriter, con, workspace, ctx.base, new_dir)
+    changed = [i for i in items if i.status != "unchanged"]
+    typer.echo(f"{len(items)} file(s): {len(changed)} changed")
+    failed = False
+    for item in changed:
+        typer.echo(
+            f"\n== {item.status.upper()}  {item.name}" + (f"  ->  {item.target}" if item.target else "")
+        )
+        if item.status == "deleted":
+            typer.echo("   deleted by the agent; the real file is left untouched")
+            continue
+        assert item.report is not None
+        typer.echo(item.report.to_text(), nl=False)
+        if item.error:
+            typer.echo(f"   translation refused: {item.error}")
+        typer.echo(item.diff or "   (no difference with the real file)")
+        failed |= not item.applicable
+        if apply and item.applicable and item.diff and (yes or typer.confirm(f"write {item.target}?")):
+            assert item.target is not None
+            item.target.parent.mkdir(parents=True, exist_ok=True)
+            item.target.write_text(item.real_sql, encoding="utf-8")
+            mark_applied(ctx.base, workspace, item)
+            typer.echo(f"   written: {item.target}")
+    if failed:
+        raise typer.Exit(1)
 
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})

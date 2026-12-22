@@ -33,6 +33,10 @@ shadowmap slice --table orders --depth 2 --format mermaid
 shadowmap agent -w /tmp/shadow-ws --allow-host <model API host> -- <agent command>
 # (stand-in without an agent: shadowmap sandbox -w /tmp/shadow-ws -- sed -i "s/<> 'cancelled'/= 'shipped'/" sql/monthly_revenue.sql)
 
+shadowmap review -w /tmp/shadow-ws            # what changed, checks, real translation, diff
+shadowmap review -w /tmp/shadow-ws --apply    # write accepted files to the real project, file by file
+
+# Or file by file
 shadowmap validate -w /tmp/shadow-ws /tmp/shadow-ws/sql/monthly_revenue.sql
 shadowmap reverse /tmp/shadow-ws/sql/monthly_revenue.sql --against sql/monthly_revenue.sql
 shadowmap replay /tmp/shadow-ws/sql/monthly_revenue.sql -w /tmp/shadow-ws --contract monthly_revenue
@@ -49,6 +53,7 @@ every section of the file.
 | `init` | starter mapping with a random seed, or drafted with `--from-ddl` | no |
 | `generate` | build the workspace, optionally a slice (`--table`, `--depth`) | yes |
 | `rewrite` | real SQL to mock SQL | yes |
+| `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
 | `validate` | leak scan, then contracts on tables or queries | yes |
@@ -92,7 +97,7 @@ side must never run inside the agent.**
 
 | Where | Who runs it | Commands |
 |---|---|---|
-| Your terminal, outside any agent | you | `init`, `generate`, `rewrite`, `reverse`, `replay`, `slice` |
+| Your terminal, outside any agent | you | `init`, `generate`, `review`, `rewrite`, `reverse`, `replay`, `slice` |
 | `shadowmap agent -w workspace -- <agent>` | the agent | its own tools, on the workspace only |
 | Either | either | `validate`, `serve-mcp` (fake names only, warnings name nothing) |
 
@@ -168,6 +173,7 @@ src/shadowmap/
   config.py  ddl_import.py  dialects.py      mapping, drafting, dialect support (functions/*.txt)
   pseudonyms.py  resolver.py  rewriter.py    names, scopes, verified translation
   lineage.py  contracts.py  replay.py        analysis and gates
+  review.py                                  baseline and review of the agent's work
   synth_db.py  env_guard.py  workspace.py    what the agent receives
   sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used
 ```
