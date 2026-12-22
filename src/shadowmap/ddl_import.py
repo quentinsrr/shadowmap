@@ -1,0 +1,365 @@
+"""Draft a mapping from existing DDL (for instance `pg_dump --schema-only`).
+
+Real names come from the DDL. Fake names are neutral placeholders (`s1`, `t01`, `c01`) to be renamed by a
+human: they are what the agent will read.
+"""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import dataclass, field
+
+import sqlglot
+import yaml
+from sqlglot import exp
+from sqlglot.errors import ErrorLevel, SqlglotError
+
+from .config import ShadowConfig
+from .dialects import sqlglot_name
+from .errors import ConfigError
+
+T = exp.DataType.Type
+INTEGERS = {T.TINYINT: "SMALLINT", T.SMALLINT: "SMALLINT", T.INT: "INTEGER", T.BIGINT: "BIGINT"}
+SIMPLE = {
+    T.BOOLEAN: "BOOLEAN",
+    T.DATE: "DATE",
+    T.TIMESTAMP: "TIMESTAMP",
+    T.DATETIME: "TIMESTAMP",
+    T.UUID: "UUID",
+    T.DOUBLE: "DOUBLE",
+    T.FLOAT: "DOUBLE",
+    T.TEXT: "VARCHAR",
+    T.VARCHAR: "VARCHAR",
+    T.NVARCHAR: "VARCHAR",
+    T.CHAR: "VARCHAR",
+    T.NCHAR: "VARCHAR",
+}
+APPROXIMATE = {T.TIMESTAMPTZ: "TIMESTAMP", T.TIMESTAMPLTZ: "TIMESTAMP", T.TIMESTAMPNTZ: "TIMESTAMP"}
+
+
+@dataclass
+class _Column:
+    name: str
+    type: str
+    nullable: bool = True
+    unique: bool = False
+    primary_key: bool = False
+    references: tuple[str, str, str | None] | None = None  # (schema, table, column or None for the key)
+    min: float | None = None
+    max: float | None = None
+
+
+@dataclass
+class _Table:
+    schema: str
+    name: str
+    columns: dict[str, _Column] = field(default_factory=dict)
+
+    def column(self, name: str) -> _Column | None:
+        return self.columns.get(name.lower())
+
+
+@dataclass
+class DraftMapping:
+    data: dict
+    notes: list[str]
+
+    def to_yaml(self) -> str:
+        lines = [
+            "# Drafted by `shadowmap init --from-ddl`. Private file: keep it outside the agent workspace.",
+            "# Rename every fake name (s1, t01, c01...): fake names are what the agent reads.",
+        ]
+        lines += [f"# NOTE: {n}" for n in self.notes]
+        head = {k: v for k, v in self.data.items() if k != "schemas"}
+        lines.append(yaml.safe_dump(head, sort_keys=False).rstrip())
+        lines.append("schemas:")
+        for s in self.data["schemas"]:
+            lines += [f"  - real: {_scalar(s['real'])}", f"    fake: {s['fake']}", "    tables:"]
+            for t in s["tables"]:
+                lines += [
+                    f"      - real: {_scalar(t['real'])}",
+                    f"        fake: {t['fake']}",
+                    "        rows: 100",
+                ]
+                lines.append("        columns:")
+                for c in t["columns"]:
+                    flow = yaml.safe_dump(c, default_flow_style=True, sort_keys=False, width=10_000).strip()
+                    lines.append(f"          - {flow}")
+        return "\n".join(lines) + "\n"
+
+
+def _scalar(value: str) -> str:
+    return yaml.safe_dump(value, default_style=None).removesuffix("\n...\n").strip()
+
+
+def _type(kind: exp.DataType, where: str, notes: list[str]) -> str:
+    this = kind.this
+    if this in INTEGERS:
+        return INTEGERS[this]
+    if this in SIMPLE:
+        return SIMPLE[this]
+    if this in APPROXIMATE:
+        notes.append(f"{where}: {kind.sql()} becomes TIMESTAMP (time zone dropped)")
+        return APPROXIMATE[this]
+    if this in (T.DECIMAL, T.BIGDECIMAL):
+        params = [int(p.name) for p in kind.expressions if p.name.isdigit()]
+        if not params:
+            return "DOUBLE"
+        precision, scale = params[0], params[1] if len(params) > 1 else 0
+        if scale == 0 and precision <= 18:
+            return "BIGINT" if precision > 9 else "INTEGER"
+        return f"DECIMAL({min(precision, 38)},{min(scale, 38)})"
+    notes.append(f"{where}: {kind.sql()} has no mock equivalent, it becomes VARCHAR")
+    return "VARCHAR"
+
+
+def _number(node: exp.Expression) -> float | None:
+    while isinstance(node, (exp.Paren, exp.Cast)):
+        node = node.this
+    negative = isinstance(node, exp.Neg)
+    node = node.this if negative else node
+    if isinstance(node, exp.Literal) and not node.is_string:
+        return -float(node.this) if negative else float(node.this)
+    return None
+
+
+def _column_name(node: exp.Expression) -> str | None:
+    while isinstance(node, (exp.Paren, exp.Cast)):
+        node = node.this
+    return node.name.lower() if isinstance(node, exp.Column) else None
+
+
+def _check(table: _Table, condition: exp.Expression) -> None:
+    """Simple numeric bounds become min/max; anything else is ignored."""
+    while isinstance(condition, exp.Paren):
+        condition = condition.this
+    if isinstance(condition, exp.And):
+        _check(table, condition.this)
+        _check(table, condition.expression)
+        return
+    if isinstance(condition, exp.Between):
+        col = table.column(_column_name(condition.this) or "")
+        low, high = _number(condition.args["low"]), _number(condition.args["high"])
+        if col and low is not None and high is not None:
+            col.min, col.max = low, high
+        return
+    bounds = {exp.GTE: "min", exp.GT: "min", exp.LTE: "max", exp.LT: "max"}
+    for kind, side in bounds.items():
+        if type(condition) is kind:
+            name, value = _column_name(condition.this), _number(condition.expression)
+            if name is None:  # constant on the left: 0 <= col
+                name, value = _column_name(condition.expression), _number(condition.this)
+                side = "max" if side == "min" else "min"
+            col = table.column(name or "")
+            if col and value is not None and col.type not in ("VARCHAR", "DATE", "TIMESTAMP", "BOOLEAN"):
+                setattr(col, side, value)
+
+
+class _Reader:
+    def __init__(self, dialect: str, default_schema: str) -> None:
+        self.dialect, self.default_schema = dialect, default_schema
+        self.tables: dict[tuple[str, str], _Table] = {}
+        self.notes: list[str] = []
+        self.ignored = 0
+
+    def _key(self, table: exp.Table) -> tuple[str, str]:
+        return ((table.db or self.default_schema).lower(), table.name.lower())
+
+    def _reference(self, ref: exp.Reference) -> tuple[str, str, list[str]]:
+        target = ref.this
+        cols = [c.name.lower() for c in target.expressions] if isinstance(target, exp.Schema) else []
+        table = target.this if isinstance(target, exp.Schema) else target
+        return (*self._key(table), cols)
+
+    def _constraint(self, table: _Table, node: exp.Expression, name: str | None = None) -> None:
+        label = f"{table.schema}.{table.name}" + (f" ({name})" if name else "")
+        if isinstance(node, exp.PrimaryKey):
+            for ident in node.expressions:
+                col = table.column(ident.name)
+                if col:
+                    col.primary_key, col.nullable = True, False
+        elif isinstance(node, exp.UniqueColumnConstraint):
+            cols = node.this.expressions if isinstance(node.this, exp.Schema) else []
+            if len(cols) == 1 and (col := table.column(cols[0].name)):
+                col.unique = True
+            elif len(cols) > 1:
+                self.notes.append(f"{label}: composite UNIQUE ignored")
+        elif isinstance(node, exp.ForeignKey):
+            sources = [i.name.lower() for i in node.expressions]
+            schema, target, cols = self._reference(node.args["reference"])
+            if len(sources) != 1 or len(cols) > 1:
+                self.notes.append(f"{label}: composite foreign key ignored")
+                return
+            col = table.column(sources[0])
+            if col:
+                col.references = (schema, target, cols[0] if cols else None)
+        elif isinstance(node, exp.CheckColumnConstraint):
+            _check(table, node.this)
+        elif isinstance(node, exp.Constraint):
+            for inner in node.expressions:
+                self._constraint(table, inner, node.name)
+
+    def _create(self, node: exp.Create) -> None:
+        schema = node.this
+        if not isinstance(schema, exp.Schema):
+            self.notes.append(f"{node.this.sql()}: CREATE TABLE ... AS ignored, declare it by hand")
+            return
+        key = self._key(schema.this)
+        table = self.tables.setdefault(key, _Table(*key))
+        for item in schema.expressions:
+            if not isinstance(item, exp.ColumnDef):
+                self._constraint(table, item)
+                continue
+            where = f"{key[0]}.{key[1]}.{item.name}"
+            kind = item.args.get("kind")
+            col = _Column(item.name, _type(kind, where, self.notes) if kind else "VARCHAR")
+            table.columns[item.name.lower()] = col
+            for c in item.args.get("constraints") or []:
+                k = c.args.get("kind")
+                if isinstance(k, exp.NotNullColumnConstraint) and not k.args.get("allow_null"):
+                    col.nullable = False
+                elif isinstance(k, exp.PrimaryKeyColumnConstraint):
+                    col.primary_key, col.nullable = True, False
+                elif isinstance(k, exp.UniqueColumnConstraint):
+                    col.unique = True
+                elif isinstance(k, exp.Reference):
+                    schema_, target, cols = self._reference(k)
+                    col.references = (schema_, target, cols[0] if cols else None)
+                elif isinstance(k, exp.CheckColumnConstraint):
+                    _check(table, k.this)
+
+    def read(self, sql: str) -> None:
+        try:
+            statements = sqlglot.parse(sql, dialect=sqlglot_name(self.dialect), error_level=ErrorLevel.IGNORE)
+        except SqlglotError as e:
+            raise ConfigError(f"cannot read the DDL: {type(e).__name__}") from None
+        for node in statements:
+            if isinstance(node, exp.Create) and node.args.get("kind") == "TABLE":
+                self._create(node)
+            elif isinstance(node, exp.Alter) and node.args.get("kind") == "TABLE":
+                table = self.tables.get(self._key(node.this))
+                for action in node.args.get("actions") or []:
+                    if table and isinstance(action, exp.AddConstraint):
+                        for c in action.expressions:
+                            self._constraint(table, c)
+            elif node is not None:
+                self.ignored += 1
+
+
+def _names(prefix: str, count: int, taken: set[str], width: int) -> list[str]:
+    out, i = [], 0
+    while len(out) < count:
+        i += 1
+        name = f"{prefix}{i:0{width}d}"
+        if name not in taken:
+            out.append(name)
+    return out
+
+
+def draft_mapping(sql: str, dialect: str = "postgres", default_schema: str = "public") -> DraftMapping:
+    reader = _Reader(dialect, default_schema)
+    reader.read(sql)
+    if not reader.tables:
+        raise ConfigError("no CREATE TABLE found in the DDL")
+    notes = reader.notes
+    real = {n for t in reader.tables.values() for n in (t.schema, t.name, *t.columns)}
+    schemas: dict[str, list[_Table]] = {}
+    for table in reader.tables.values():
+        schemas.setdefault(table.schema, []).append(table)
+    fake_s = dict(zip(schemas, _names("s", len(schemas), real, 1), strict=True))
+    fake_t = dict(zip(reader.tables, _names("t", len(reader.tables), real, 2), strict=True))
+
+    def resolve(ref: tuple[str, str, str | None], where: str) -> tuple[_Table, _Column] | None:
+        target = reader.tables.get(ref[:2])
+        if target is None:
+            notes.append(f"{where}: references {ref[0]}.{ref[1]}, absent from the DDL; link dropped")
+            return None
+        column = ref[2]
+        if column is None:
+            keys = [c for c in target.columns.values() if c.primary_key]
+            if len(keys) != 1:
+                notes.append(f"{where}: the referenced table has no single primary key; link dropped")
+                return None
+            column = keys[0].name
+        if target.column(column) is None:
+            notes.append(f"{where}: unknown referenced column; link dropped")
+            return None
+        return target, target.column(column)
+
+    # Repair what an incomplete dump gets wrong instead of refusing the whole file.
+    links: dict[tuple[str, str, str], tuple[_Table, _Column]] = {}
+    for table in reader.tables.values():
+        for col in table.columns.values():
+            where = f"{table.schema}.{table.name}.{col.name}"
+            found = resolve(col.references, where) if col.references else None
+            if found is None:
+                continue
+            target, parent = found
+            if parent is col:
+                notes.append(f"{where}: references itself; link dropped")
+                continue
+            family = {"SMALLINT": "INTEGER", "BIGINT": "INTEGER"}
+            if family.get(parent.type, parent.type.split("(")[0]) != family.get(
+                col.type, col.type.split("(")[0]
+            ):
+                notes.append(f"{where}: type differs from the referenced column; link dropped")
+                continue
+            if not (parent.unique or [c for c in target.columns.values() if c.primary_key] == [parent]):
+                # A foreign key implies a unique key on the other side: the dump just did not show it.
+                parent.unique = True
+                notes.append(
+                    f"{target.schema}.{target.name}.{parent.name}: marked unique (a foreign key points to it)"
+                )
+            if target is table and not col.nullable:
+                col.nullable = True
+                notes.append(f"{where}: self-reference made nullable (the hierarchy needs roots)")
+            links[(table.schema, table.name, col.name.lower())] = (target, parent)
+    edges: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for (s, t_, c), (target, _) in sorted(links.items()):
+        key, dest = (s, t_), (target.schema, target.name)
+        if key == dest:
+            continue
+
+        def reaches(start: tuple[str, str], goal: tuple[str, str], seen: set) -> bool:
+            if start == goal:
+                return True
+            seen.add(start)
+            return any(reaches(n, goal, seen) for n in edges.get(start, ()) if n not in seen)
+
+        if reaches(dest, key, set()):
+            del links[(s, t_, c)]
+            notes.append(f"{s}.{t_}.{c}: foreign key closes a cycle; link dropped")
+            continue
+        edges.setdefault(key, set()).add(dest)
+
+    out = []
+    for schema, tables in schemas.items():
+        items = []
+        for table in tables:
+            fakes = _names("c", len(table.columns), real, 2)
+            columns = []
+            for fake, col in zip(fakes, table.columns.values(), strict=True):
+                item: dict = {"real": col.name, "fake": fake, "type": col.type}
+                if col.primary_key:
+                    item["primary_key"] = True
+                elif not col.nullable:
+                    item["nullable"] = False
+                if col.unique and not col.primary_key:
+                    item["unique"] = True
+                link = links.get((table.schema, table.name, col.name.lower()))
+                if link:
+                    item["references"] = f"{link[0].schema}.{link[0].name}.{link[1].name}"
+                for bound in ("min", "max"):
+                    if getattr(col, bound) is not None:
+                        item[bound] = getattr(col, bound)
+                columns.append(item)
+            items.append({"real": table.name, "fake": fake_t[(table.schema, table.name)], "columns": columns})
+        out.append({"real": schema, "fake": fake_s[schema], "tables": items})
+    if reader.ignored:
+        notes.append(f"{reader.ignored} other statement(s) ignored (indexes, grants, functions...)")
+    data = {"version": 1, "seed": secrets.randbits(63), "real_dialect": dialect, "schemas": out}
+    try:
+        ShadowConfig.model_validate(data)
+    except ValueError as e:
+        raise ConfigError(f"the DDL gives an invalid mapping, fix it by hand after drafting:\n{e}") from e
+    return DraftMapping(data, notes)

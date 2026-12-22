@@ -1,0 +1,74 @@
+# Fictional example: "real" names below are invented.
+version: 1
+seed: 20240917
+real_dialect: postgres
+real_env_file: prod.env.example
+
+env:
+  - {real: BOUTIQUE_PROD_DSN, fake: DATABASE_URL, kind: duckdb_path}
+  - {real: BOUTIQUE_STRIPE_KEY, fake: PAYMENT_API_KEY, kind: secret}
+  - {real: BOUTIQUE_ENTREPOT_URL, fake: WAREHOUSE_URL, kind: url}
+  - {real: BOUTIQUE_LOT, fake: BATCH_SIZE, kind: int, value: "500", sensitive: false}
+
+schemas:
+  - real: boutique_prod
+    fake: shop
+    tables:
+      - real: tbl_clients
+        fake: customers
+        rows: 120
+        columns:
+          - {real: id_client, fake: id, type: INTEGER, primary_key: true}
+          - {real: courriel, fake: email, type: VARCHAR, nullable: false, unique: true,
+             regex: '[a-z]{4}\d{4}@example\.com', synth: {pattern: "????####@example.com"}}
+          - {real: segment_fidelite, fake: tier, type: VARCHAR, null_rate: 0.15,
+             values: {PLATINE: gold, ARGENTE: silver, CUIVRE: bronze}, synth: {choices: [gold, silver, bronze], weights: [1, 3, 6]}}
+          - {real: id_parrain, fake: referrer_id, type: INTEGER, references: boutique_prod.tbl_clients.id_client, null_rate: 0.7}
+          - {real: date_inscription, fake: signup_date, type: DATE, nullable: false, synth: {start: "2022-01-01", end: "2023-12-31"}}
+      - real: tbl_articles
+        fake: products
+        rows: 40
+        columns:
+          - {real: id_article, fake: id, type: INTEGER, primary_key: true}
+          - {real: reference_interne, fake: sku, type: VARCHAR, nullable: false, unique: true, regex: 'SKU-\d{5}', synth: {pattern: "SKU-#####"}}
+          - {real: prix_achat_ht, fake: unit_cost, type: "DECIMAL(10,2)", nullable: false, min: 1, max: 300}
+      - real: tbl_commandes
+        fake: orders
+        rows: 600
+        columns:
+          - {real: id_commande, fake: id, type: INTEGER, primary_key: true}
+          - {real: id_client, fake: customer_id, type: INTEGER, nullable: false, references: boutique_prod.tbl_clients.id_client, synth: {skew: 1.0}}
+          - {real: statut_commande, fake: state, type: VARCHAR, nullable: false,
+             values: {EXPEDIEE: shipped, ANNULEE: cancelled, EN_PREPARATION: pending}, synth: {choices: [shipped, cancelled, pending], weights: [7, 1, 2]}}
+          - {real: passee_le, fake: ordered_at, type: TIMESTAMP, nullable: false, synth: {start: "2024-01-01", end: "2024-12-31"}}
+      - real: tbl_lignes
+        fake: order_items
+        rows: 1500
+        columns:
+          - {real: id_commande, fake: order_id, type: INTEGER, primary_key: true, references: boutique_prod.tbl_commandes.id_commande}
+          - {real: id_article, fake: product_id, type: INTEGER, primary_key: true, references: boutique_prod.tbl_articles.id_article, synth: {skew: 0.5}}
+          - {real: qte, fake: quantity, type: INTEGER, nullable: false, min: 1, max: 8}
+          - {real: montant_ttc, fake: amount, type: "DECIMAL(10,2)", nullable: false, min: 1, max: 500, synth: {distribution: normal, mean: 80, std: 40}}
+  - real: pilotage
+    fake: reporting
+    tables:
+      - real: ca_mensuel
+        fake: monthly_sales
+        rows: 0
+        columns:
+          - {real: mois, fake: period, type: DATE, primary_key: true}
+          - {real: segment_fidelite, fake: tier, type: VARCHAR, primary_key: true}
+          - {real: ca_ttc, fake: revenue, type: "DECIMAL(38,2)", nullable: false, min: 0}
+
+queries: ["sql/*.sql"]
+safe_identifiers: [monthly_revenue, top_customers, load_monthly_sales, order_count, total]
+safe_literals: [unknown, month]
+
+contracts:
+  - name: monthly_revenue
+    min_rows: 12
+    columns:
+      - {name: period, type: TIMESTAMP, nullable: false}
+      - {name: tier, type: VARCHAR, nullable: false, regex: "gold|silver|bronze|unknown"}
+      - {name: order_count, type: BIGINT, nullable: false, min: 1}
+      - {name: revenue, type: "DECIMAL(38,2)", nullable: false, min: 0}

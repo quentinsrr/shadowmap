@@ -1,0 +1,235 @@
+"""Deterministic synthetic data in DuckDB. Only fake names and mock values are used here."""
+
+from __future__ import annotations
+
+import random
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from .config import Column, ShadowConfig, TableKey
+from .errors import SynthesisError
+
+MAX_TRIES = 200
+CHUNK = 500
+
+
+def creation_order(config: ShadowConfig) -> list[TableKey]:
+    """Parents before children. Cycles were rejected when the config was loaded."""
+    order: list[TableKey] = []
+
+    def visit(key: TableKey) -> None:
+        if key in order:
+            return
+        for c in config.tables[key][1].columns:
+            if c.references:
+                parent = config.lookup(c.references)[0][:2]
+                if parent != key:
+                    visit(parent)
+        order.append(key)
+
+    for key in config.tables:
+        visit(key)
+    return order
+
+
+def schema_ddl(config: ShadowConfig) -> str:
+    """DDL of the mock database, safe to show to the agent."""
+    out = [f"CREATE SCHEMA IF NOT EXISTS {s.fake};" for s in config.schemas]
+    for key in creation_order(config):
+        schema, table = config.tables[key]
+        lines = []
+        for c in table.columns:
+            extra = "" if c.nullable or c.primary_key else " NOT NULL"
+            extra += " UNIQUE" if c.unique and not c.primary_key else ""
+            lines.append(f"{c.fake} {c.type}{extra}")
+        if table.key:
+            lines.append(f"PRIMARY KEY ({', '.join(c.fake for c in table.key)})")
+        notes = []
+        for c in table.columns:
+            if not c.references:
+                continue
+            (ps, pt, _), parent = config.lookup(c.references)
+            p_schema, p_table = config.tables[(ps, pt)]
+            if p_schema is schema and p_table is not table:
+                lines.append(
+                    f"FOREIGN KEY ({c.fake}) REFERENCES {p_schema.fake}.{p_table.fake} ({parent.fake})"
+                )
+            else:
+                # DuckDB rejects cross-schema keys, and self-references inside one INSERT.
+                # The contracts check both.
+                notes.append(f"-- {c.fake} references {p_schema.fake}.{p_table.fake}.{parent.fake}")
+        body = ",\n  ".join(lines)
+        out.append("\n".join([*notes, f"CREATE TABLE {schema.fake}.{table.fake} (\n  {body}\n);"]))
+    return "\n\n".join(out) + "\n"
+
+
+def _fill(pattern: str, rng: random.Random) -> str:
+    table = {"#": "0123456789", "?": "abcdefghijklmnopqrstuvwxyz"}
+    return "".join(rng.choice(table[ch]) if ch in table else ch for ch in pattern)
+
+
+def _number(c: Column, rng: random.Random) -> float:
+    s = c.synth
+    low = c.min if c.min is not None else 0.0
+    high = c.max if c.max is not None else max(low, 0.0) + 1000.0
+    if s.distribution == "normal":
+        mean = s.mean if s.mean is not None else (low + high) / 2
+        std = s.std if s.std is not None else (high - low) / 6
+        return min(max(rng.gauss(mean, std), low), high)
+    return rng.uniform(low, high)
+
+
+def _value(c: Column, rng: random.Random, row: int) -> Any:
+    s, family = c.synth, c.family
+    if s.choices or c.values:
+        return rng.choices(s.choices or list(c.values.values()), weights=s.weights)[0]
+    if s.pattern is not None:
+        return _fill(s.pattern, rng)
+    if family == "int":
+        if c.min is None and c.max is None and (c.primary_key or c.unique):
+            return row + 1
+        return round(_number(c, rng))
+    if family == "float":
+        return round(_number(c, rng), 2)
+    if family == "bool":
+        return rng.random() < 0.5
+    if family == "uuid":
+        return str(uuid.UUID(int=rng.getrandbits(128), version=4))
+    if family in ("date", "timestamp"):
+        try:
+            start, end = datetime.fromisoformat(s.start), datetime.fromisoformat(s.end)
+        except ValueError as e:
+            raise SynthesisError(f"column {c.fake!r}: synth.start and synth.end must be ISO dates") from e
+        if end < start:
+            raise SynthesisError(f"column {c.fake!r}: synth.end is before synth.start")
+        moment = start + timedelta(seconds=rng.randint(0, int((end - start).total_seconds())))
+        return moment.date() if family == "date" else moment
+    return f"{c.fake}_{row + 1:05d}" if c.primary_key or c.unique else f"{c.fake}_{rng.randint(1, 999):03d}"
+
+
+def _rows(
+    config: ShadowConfig, key: TableKey, parents: dict[tuple[str, ...], list[Any]]
+) -> list[tuple[Any, ...]]:
+    schema, table = config.tables[key]
+    where = f"{schema.fake}.{table.fake}"
+    # One generator per column: adding a column does not change the others.
+    rngs = {c.fake: random.Random(f"{config.seed}:{where}.{c.fake}") for c in table.columns}
+    single = [c for c in table.columns if table.is_unique(c)]
+    composite = table.key if len(table.key) > 1 else []
+    used: dict[str, set[Any]] = {c.fake: set() for c in single}
+    used_keys: set[tuple[Any, ...]] = set()
+    pools: dict[str, list[Any]] = {}
+    own: dict[str, str] = {}
+    for c in table.columns:
+        if not c.references:
+            continue
+        ref, parent = config.lookup(c.references)
+        if ref[:2] == key:
+            own[c.fake] = parent.fake
+            continue
+        pool = [v for v in parents[ref] if v is not None]
+        if not pool and table.rows and not c.nullable:
+            raise SynthesisError(
+                f"{where}.{c.fake}: the parent table is empty but the column is not nullable"
+            )
+        if c in single:
+            pool = rngs[c.fake].sample(pool, len(pool))
+            if len(pool) < table.rows and not c.nullable:
+                raise SynthesisError(
+                    f"{where}.{c.fake}: unique foreign key needs at least {table.rows} parent rows"
+                )
+        pools[c.fake] = pool
+
+    def draw(c: Column, row: int, previous: list[dict[str, Any]]) -> Any:
+        rng = rngs[c.fake]
+        if c.nullable and rng.random() < c.null_rate:
+            return None
+        if c.fake in own:
+            # Earlier rows only: hierarchies stay acyclic and rows can be inserted in order.
+            candidates = [r[own[c.fake]] for r in previous if r[own[c.fake]] is not None] if previous else []
+            return rng.choice(candidates) if candidates else None
+        if c.fake in pools:
+            pool = pools[c.fake]
+            if c in single:
+                return pool[row] if row < len(pool) else None
+            return pool[int(len(pool) * rng.random() ** (1 + c.synth.skew))] if pool else None
+        return _value(c, rng, row)
+
+    rows: list[dict[str, Any]] = []
+    for i in range(table.rows):
+        record: dict[str, Any] = {}
+        for c in table.columns:
+            for _ in range(MAX_TRIES):
+                value = draw(c, i, rows)
+                if c not in single or value is None or value not in used[c.fake]:
+                    break
+            else:
+                raise SynthesisError(f"{where}.{c.fake}: not enough distinct values for {table.rows} rows")
+            if c in single and value is not None:
+                used[c.fake].add(value)
+            record[c.fake] = value
+        if composite:
+            for _ in range(MAX_TRIES):
+                identity = tuple(record[c.fake] for c in composite)
+                if identity not in used_keys:
+                    break
+                for c in composite:
+                    if c not in single:
+                        record[c.fake] = draw(c, i, rows)
+            else:
+                raise SynthesisError(f"{where}: not enough distinct primary keys for {table.rows} rows")
+            used_keys.add(identity)
+        rows.append(record)
+    return [tuple(r.values()) for r in rows]
+
+
+def populate(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> dict[str, int]:
+    """Create and fill every table; returns row counts by fake table name."""
+    con.execute(schema_ddl(config))
+    parents: dict[tuple[str, ...], list[Any]] = {}
+    counts = {}
+    for key in creation_order(config):
+        schema, table = config.tables[key]
+        name = f"{schema.fake}.{table.fake}"
+        rows = _rows(config, key, parents)
+        marks = "(" + ", ".join(f"CAST(? AS {c.type})" for c in table.columns) + ")"
+        try:
+            for i in range(0, len(rows), CHUNK):
+                chunk = rows[i : i + CHUNK]
+                con.execute(
+                    f"INSERT INTO {name} VALUES {', '.join([marks] * len(chunk))}",
+                    [v for r in chunk for v in r],
+                )
+        except duckdb.Error as e:
+            raise SynthesisError(f"{name}: {e}") from e
+        for i, c in enumerate(table.columns):
+            if table.is_unique(c):
+                parents[(*key, c.real.lower())] = [r[i] for r in rows]
+        counts[name] = len(rows)
+    return counts
+
+
+def build_database(config: ShadowConfig, path: Path | str = ":memory:") -> dict[str, int]:
+    with duckdb.connect(str(path)) as con:
+        return populate(con, config)
+
+
+def open_sandbox(
+    path: Path | str, config: ShadowConfig, read_only: bool = False
+) -> duckdb.DuckDBPyConnection:
+    """Connection for untrusted SQL: no file or network access, and settings are locked."""
+    con = duckdb.connect(str(path), read_only=read_only)
+    lock_down(con, config)
+    return con
+
+
+def lock_down(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> None:
+    schemas = ",".join(s.fake for s in config.schemas)
+    if schemas:
+        con.execute(f"SET search_path = '{schemas}'")
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")

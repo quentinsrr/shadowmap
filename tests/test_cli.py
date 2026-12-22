@@ -1,0 +1,174 @@
+import io
+import json
+import shutil
+
+import pytest
+from conftest import EXAMPLE
+from typer.testing import CliRunner
+
+from shadowmap.cli import Context, app
+from shadowmap.mcp_server import McpServer
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    shutil.copytree(EXAMPLE, private, ignore=shutil.ignore_patterns(".shadowmap", "workspace"))
+    monkeypatch.chdir(private)
+    return tmp_path
+
+
+def run(*args, code=0, **kwargs):
+    result = runner.invoke(app, [str(a) for a in args], **kwargs)
+    assert result.exit_code == code, result.output
+    return result.output
+
+
+def test_end_to_end(project):
+    ws = project / "ws"
+    assert "leak scan passed" in run("generate", "-o", ws)
+    run("validate", "-w", ws)
+    query = ws / "sql" / "monthly_revenue.sql"
+    run("validate", "-w", ws, query)
+    assert run("reverse", query, "--against", "sql/monthly_revenue.sql") == ""
+    query.write_text(query.read_text().replace("<> 'cancelled'", "= 'shipped'"))
+    diff = run("reverse", query, "--against", "sql/monthly_revenue.sql")
+    assert "+    c.statut_commande = 'EXPEDIEE'" in diff
+    out = run("replay", query, "-w", ws, "--contract", "monthly_revenue")
+    assert "dry-run" in out and "boutique_prod.tbl_commandes" in out
+    assert "already exists" in run("generate", "-o", ws, code=2)
+    run("generate", "-o", ws, "--force")
+
+
+def test_sliced_workspace(project):
+    ws = project / "ws"
+    run("generate", "-o", ws, "--table", "products", "--depth", "0")
+    assert "customers" not in (ws / "schema.sql").read_text()
+    assert list((ws / "sql").iterdir()) == []
+    run("validate", "-w", ws)
+    write = ws / "sql" / "w.sql"
+    write.write_text("UPDATE shop.products SET unit_cost = 5")
+    run("validate", "-w", ws, write)
+    ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "describe_schema"}}
+    out = run("serve-mcp", "-w", ws, input=json.dumps(ask) + "\n")
+    assert "products" in out and "orders" not in out
+
+
+def test_rewrite_and_slice(project):
+    out = run("rewrite", "-", input="SELECT courriel FROM boutique_prod.tbl_clients")
+    assert "shop.customers" in out
+    data = json.loads(run("slice", "--table", "orders", "--depth", "1"))
+    assert "shop.orders" in [t["table"] for t in data["tables"]]
+    assert run("slice", "--table", "orders", "--format", "mermaid").startswith("graph LR")
+    run("slice", code=2)
+
+
+def test_validation_failure_and_tampering(project):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    bad = ws / "sql" / "bad.sql"
+    bad.write_text("SELECT nope FROM shop.orders")
+    run("validate", "-w", ws, bad, code=1)
+    bad.write_text("-- tbl_clients")
+    assert "leak guard" in run("validate", "-w", ws, code=2)
+
+
+def test_env_wrap_isolates_the_child(project, monkeypatch):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    monkeypatch.setenv("BOUTIQUE_STRIPE_KEY", "a-real-value")
+    monkeypatch.setenv("UNRELATED_TOKEN", "x")
+    check = (
+        "import os, sys; sys.exit(0 if os.environ['DATABASE_URL'] == 'shadow.duckdb' "
+        "and not {'BOUTIQUE_STRIPE_KEY', 'UNRELATED_TOKEN'} & set(os.environ) else 3)"
+    )
+    run("env-wrap", "-w", ws, "--", "python3", "-c", check)
+    run("env-wrap", "-w", ws, "--", "sh", "-c", "exit 7", code=7)
+
+
+def test_init_from_ddl(project):
+    ddl = EXAMPLE.parent.parent / "tests" / "fixtures" / "pg_dump.sql"
+    run("init", "rh.yaml", "--from-ddl", ddl)
+    ws = project / "rh"
+    run("generate", "-c", "rh.yaml", "-o", ws)
+    run("validate", "-c", "rh.yaml", "-w", ws)
+    fake = "SELECT t02.c02, COUNT(*) AS n FROM s1.t02 JOIN s1.t03 ON t03.c01 = t02.c01 GROUP BY 1"
+    (ws / "q.sql").write_text(fake)
+    assert "rh.absences" in run("reverse", ws / "q.sql", "-c", "rh.yaml")
+
+
+def test_real_side_commands_refuse_to_run_under_an_agent(project, monkeypatch):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    monkeypatch.setenv("SOME_AGENT_SESSION", "1")
+    monkeypatch.setenv("SHADOWMAP_AGENT_MARKERS", "SOME_AGENT_SESSION")
+    for args in (
+        ["rewrite", "sql/top_customers.sql"],
+        ["reverse", ws / "sql" / "monthly_revenue.sql"],
+        ["generate", "-o", project / "other"],
+        ["init", "x.yaml"],
+        ["slice", "--table", "orders"],
+        ["agent", "-w", ws, "--", "true"],
+    ):
+        assert "agent session is detected" in run(*args, code=2)
+    out = run("validate", "-w", ws)  # agent-safe: fake names only, and no warning naming real things
+    assert "warning" not in out
+
+
+def test_markers_from_the_config(project, monkeypatch):
+    config = project / "private" / "shadowmap.yaml"
+    config.write_text(config.read_text() + "\nagent: {markers: [OTHER_AGENT]}\n")
+    monkeypatch.setenv("OTHER_AGENT", "1")
+    assert "agent session is detected (OTHER_AGENT)" in run("rewrite", "sql/top_customers.sql", code=2)
+
+
+def test_init(project):
+    run("init", "new/shadowmap.yaml")
+    run("generate", "-c", "new/shadowmap.yaml", "-o", project / "ws2")
+    run("init", "new/shadowmap.yaml", code=2)
+
+
+def test_mcp(project):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    ctx = Context.load(project / "private" / "shadowmap.yaml")
+    server = McpServer(ctx.config, ws / "shadow.duckdb", ctx.rewriter, ctx.lineage(), ctx.guard())
+
+    def tool(ident, name, **arguments):
+        return {
+            "jsonrpc": "2.0",
+            "id": ident,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        tool(3, "describe_schema"),
+        tool(4, "run_query", sql="SELECT count(*) AS n FROM shop.orders"),
+        tool(5, "validate_query", sql="SELECT id FROM shop.orders"),
+        tool(6, "slice", ref="orders"),
+        tool(7, "run_query", sql="DELETE FROM shop.orders"),
+        tool(8, "run_query", sql="SELECT 'tbl_clients' AS v FROM shop.orders"),
+        tool(9, "nope"),
+        {"jsonrpc": "2.0", "id": 10, "method": "nope"},
+    ]
+    out = io.StringIO()
+    server.serve(io.StringIO("".join(json.dumps(m) + "\n" for m in messages) + "{bad\n"), out)
+    answers = [json.loads(line) for line in out.getvalue().splitlines()]
+    by_id = {a["id"]: a for a in answers}
+    assert len(answers) == len(messages)  # one notification without answer, one parse error
+    assert len(by_id[2]["result"]["tools"]) == 4
+    assert json.loads(by_id[4]["result"]["content"][0]["text"])["rows"] == [[600]]
+    assert [by_id[i]["result"]["isError"] for i in range(3, 9)] == [False] * 4 + [True] * 2
+    assert by_id[8]["result"]["content"][0]["text"] == "answer blocked by the leak guard"
+    assert (by_id[9]["error"]["code"], by_id[10]["error"]["code"], by_id[None]["error"]["code"]) == (
+        -32602,
+        -32601,
+        -32700,
+    )
+    assert "tbl_" not in out.getvalue()

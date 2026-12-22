@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "shadowmap"
+version = "0.1.0"
+description = "Bidirectional real/fake mapping so CLI agents can work on data projects without seeing real names, secrets or data"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=1.1",
+    "pydantic>=2.7,<3",
+    "pyyaml>=6",
+    "sqlglot>=30.4,<31",  # AST argument names (from_, with_) are tied to the major version
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+shadowmap = "shadowmap.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/shadowmap"]  # includes functions/*.txt
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]  # typer options are declared in defaults
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]

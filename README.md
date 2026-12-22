@@ -1,0 +1,182 @@
+# shadowmap
+
+Let a CLI agent work on a data project through a fake but executable twin: fake names, fake environment
+variables, synthetic data. `shadowmap` rewrites your SQL for the agent (`forward`), checks what the agent
+produces on a local DuckDB, then translates it back (`reverse`).
+
+```
+ real side (private)                        agent side (workspace/)
+ shadowmap.yaml, real SQL  -- forward -->   sql/*.sql, schema.sql, .env
+ pseudonym store           <-- reverse --   shadow.duckdb (synthetic)
+        |                                          |
+        +---- replay (dry-run) <-- contracts <-----+
+```
+
+## Install
+
+Python 3.11+.
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+## Demo
+
+```bash
+cd examples/ecommerce
+shadowmap generate --out /tmp/shadow-ws            # env, DuckDB, rewritten queries, leak scan
+shadowmap validate -w /tmp/shadow-ws               # contracts on the synthetic tables
+shadowmap slice --table orders --depth 2 --format mermaid
+
+# The agent works isolated: only the workspace and the model API
+shadowmap agent -w /tmp/shadow-ws --allow-host <model API host> -- <agent command>
+# (stand-in without an agent: shadowmap sandbox -w /tmp/shadow-ws -- sed -i "s/<> 'cancelled'/= 'shipped'/" sql/monthly_revenue.sql)
+
+shadowmap validate -w /tmp/shadow-ws /tmp/shadow-ws/sql/monthly_revenue.sql
+shadowmap reverse /tmp/shadow-ws/sql/monthly_revenue.sql --against sql/monthly_revenue.sql
+shadowmap replay /tmp/shadow-ws/sql/monthly_revenue.sql -w /tmp/shadow-ws --contract monthly_revenue
+```
+
+Use `shadowmap init` to start your own mapping, or draft it from existing DDL:
+`shadowmap init --from-ddl schema.sql` (for instance from `pg_dump --schema-only`), then rename the fake names. [The example](examples/ecommerce/shadowmap.yaml) shows
+every section of the file.
+
+## Commands
+
+| Command | Role | Output visible to the agent |
+|---|---|---|
+| `init` | starter mapping with a random seed, or drafted with `--from-ddl` | no |
+| `generate` | build the workspace, optionally a slice (`--table`, `--depth`) | yes |
+| `rewrite` | real SQL to mock SQL | yes |
+| `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
+| `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
+| `validate` | leak scan, then contracts on tables or queries | yes |
+| `replay` | shadow check, translation, gates; executes nothing | **no** |
+| `agent` | run a coding agent isolated: workspace, own home, model API only | yes |
+| `sandbox` | run a command that only sees the workspace, without network | yes |
+| `env-wrap` | run a command with mock variables only, files stay readable | yes |
+| `serve-mcp` | MCP over stdio: `describe_schema`, `run_query`, `validate_query`, `slice` | yes |
+
+Exit codes: 0 success, 1 failed validation, 2 refused or invalid input. `sandbox` and `env-wrap`
+return the code of the wrapped command.
+
+MCP client configuration:
+
+```json
+{"mcpServers": {"shadowmap": {"command": "shadowmap",
+  "args": ["serve-mcp", "--config", "/private/shadowmap.yaml", "--workspace", "/path/to/workspace"]}}}
+```
+
+## Guarantees
+
+- **Closed vocabulary.** Every identifier is resolved in its scope. Undeclared, ambiguous or colliding names
+  raise an error; an AST node that no rule covers is refused.
+- **Local names and values are hidden too.** Aliases, CTE names, file names, string literals and numbers compared
+  to data (filters, `IN`, `BETWEEN`, inserted values, `CASE` results) become keyed pseudonyms (`x_...`,
+  `lit_...`, nine-digit numbers). Technical numbers stay: `LIMIT`, function arguments, `ORDER BY 1`. They are reversible through `.shadowmap/pseudonyms.json`, which stays private.
+  Aliases of one or two letters and ISO dates are kept; `safe_identifiers` and `safe_literals` extend that list.
+- **Verified translation.** Each statement is translated back and compared before it is returned. What a
+  dialect would drop or alter (`FOR UPDATE`, table properties, regex flags) raises an error.
+- **Deterministic.** The same mapping and seed give the same data, variables and pseudonyms.
+- **Scanned before publication.** The workspace is built aside and scanned (text, file names, DuckDB content)
+  for real values, real names and secret patterns. Any finding cancels the publication.
+- **Gated replay.** `RealExecutor.replay` refuses a failed check, a modified request, and writes unless they
+  are enabled. Subclass it and implement `_execute` to connect a real database.
+
+## Security model
+
+Everything a coding agent reads (files, command outputs, error messages) is sent to the model provider. The
+boundary is therefore the agent process, not the SQL: **the agent must never run on the real side, and the real
+side must never run inside the agent.**
+
+| Where | Who runs it | Commands |
+|---|---|---|
+| Your terminal, outside any agent | you | `init`, `generate`, `rewrite`, `reverse`, `replay`, `slice` |
+| `shadowmap agent -w workspace -- <agent>` | the agent | its own tools, on the workspace only |
+| Either | either | `validate`, `serve-mcp` (fake names only, warnings name nothing) |
+
+Real-side commands refuse to start when they detect an agent session: list the variables your agent sets in its
+commands under `agent.markers` in the mapping, or in `SHADOWMAP_AGENT_MARKERS` (needed for `init`, which runs
+without a mapping). This prevents accidents; it is not a security boundary.
+
+```yaml
+agent:
+  markers: [MY_AGENT_SESSION]     # variables the agent exports to the commands it runs
+  hosts: [api.example.com]        # model API, the only host the agent may reach
+  env: {DISABLE_TELEMETRY: "1"}   # extra variables inside the sandbox
+```
+
+`shadowmap agent` (Linux, bubblewrap and socat) gives the agent:
+
+- the workspace as `/workspace`, system directories read-only, and a `/etc` reduced to TLS certificates and
+  the time zone;
+- its own home, `~/.local/state/shadowmap/agents/<id>`: no access to your own agent configuration, its memory, your
+  other projects or their transcripts. Log in once inside; the credentials stay in that home;
+- no network except HTTPS to the hosts listed in `agent.hosts` (or `--allow-host`), through a filtering proxy. Local services (databases on
+  `localhost`) are out of reach. Blocked connections are listed when the agent exits; `--allow-host` adds one.
+
+An agent started any other way (IDE extension, launched from your home) sees what your account sees.
+
+**What the agent still learns**: the shape of the data (number of tables and columns, types, keys, nullability,
+row counts), the structure of the queries (joins, aggregations, filters), and the fake names you chose. Choose
+neutral fake names if the shape itself is sensitive. The seed keys the pseudonyms: keep it secret, and use the
+random one from `init`.
+
+The text scanner skips real names that are also SQL keywords, types or DuckDB functions (`date`, `year`),
+words of the files shadowmap writes itself (`agents`, `schema`, `tables`...), names of one or two letters,
+and real values shorter than four characters. Each command lists them in a warning. The AST
+rewriter still translates such names.
+
+## Limits of this version
+
+- **Templating**: Jinja/dbt is refused. Render the models first.
+- **DDL**: only `CREATE TABLE/VIEW ... AS SELECT` towards a declared table. `ALTER`, `DROP` and column
+  definitions are refused.
+- **SQL constructs refused**: `PIVOT`, `MATCH_RECOGNIZE`, `NATURAL JOIN`, `EXCLUDED` in `ON CONFLICT`, JSON paths,
+  struct field access, `BY NAME`, user-defined types, catalog-qualified names, `USING` on columns whose fake
+  names differ.
+- **Oracle**: tested on a real Oracle 23ai with 41 queries (same rows after the round trip). Supported: `:1` and
+  `:name` binds, `DUAL`, `ROWNUM <= n` without `ORDER BY` (becomes `LIMIT`), `SYSDATE`, `TRUNC`, `TO_CHAR` on
+  dates, `DBMS_LOB.GETLENGTH/SUBSTR/INSTR`. Some forms come back standardised but valid: `NVL` as `COALESCE`,
+  `DATE '...'` as `CAST`, `FETCH FIRST`, `LOCALTIMESTAMP` as `SYSDATE`, `CURRENT_TIMESTAMP` as `SYSTIMESTAMP`.
+- **Functions**: builtins of the real dialect and of DuckDB are accepted (lists in `src/shadowmap/functions/`);
+  other functions must be declared under `functions`, since their names may be business terms. A function that
+  the target dialect lacks is refused instead of being emitted.
+- **SQL built in code**: fragments assembled in Python (f-strings, `.format`, concatenation) are not
+  statements and cannot be translated. Oracle catalog queries (`ALL_TABLES`...) are refused on purpose.
+- **Dialects**: conversion relies on sqlglot. Functions without a DuckDB equivalent can fail during
+  validation, and undeclared non-standard functions are refused. The round trip is exact on the AST, not on
+  layout: formatting and comments are lost, some defaults become explicit, and `:name` parameters come
+  back as `%(name)s` on PostgreSQL. PostgreSQL is the tested dialect.
+- **Case**: names are matched case-insensitively and rendered with the case declared in the mapping.
+- **Masked values change mock results**: `WHERE montant > 1000` runs on the mock as `> 683215407`, so rows and
+  contracts measured on the mock no longer reflect the filter. The real query comes back exact. Set
+  `mask_numbers: false`, or list harmless values in `safe_literals`, when numbers are not sensitive.
+- **Files**: only `.sql` files are rewritten, not SQL embedded in Python or YAML.
+- **Synthetic data**: simple independent distributions, no correlation between columns, no foreign key cycles
+  between tables, rows held in memory.
+- **DDL import**: repairs incomplete dumps instead of failing (a referenced column becomes unique, a foreign key
+  closing a cycle is dropped) and lists each repair at the top of the drafted file.
+- **Contracts** prove conformity on synthetic data, not performance or results on real data.
+- **Replay** ships with a dry-run executor only.
+
+## Development
+
+```
+src/shadowmap/
+  config.py  ddl_import.py  dialects.py      mapping, drafting, dialect support (functions/*.txt)
+  pseudonyms.py  resolver.py  rewriter.py    names, scopes, verified translation
+  lineage.py  contracts.py  replay.py        analysis and gates
+  synth_db.py  env_guard.py  workspace.py    what the agent receives
+  sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used
+```
+
+```bash
+ruff check . && ruff format --check . && pytest
+SHADOWMAP_FUZZ=5000 pytest tests/test_fuzz.py   # random queries compared on two twin databases
+```
+
+## License
+
+MIT
