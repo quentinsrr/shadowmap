@@ -413,3 +413,17 @@ def test_engine_runs_buckets_graphs_windows_and_lookup_pipelines(tmp_path):
     joined = run({"$match": {"_id": 2}}, {"$lookup": {"from": "staff", "let": {"me": "$_id"}, "as": "reports",
                  "pipeline": [{"$match": {"$expr": {"$eq": ["$boss", "$$me"]}}}, {"$count": "n"}]}})  # fmt: skip
     assert joined[0]["reports"] == [{"n": 2}]
+
+
+def test_renaming_a_parent_field_renames_its_siblings(tmp_path):
+    from shadowmap.mapping_file import MappingFile, name_warnings
+
+    path = tmp_path / "shadowmap.yaml"
+    path.write_text("seed: 3\nschemas:" + CRM)
+    mapping = MappingFile(path)
+    rows = mapping.rows()["rows"]
+    city = next(r for r in rows if r["real"] == "site.city")
+    mapping.rename([{"path": city["path"], "fake": "place.town"}], mapping.read()[1])
+    columns = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"]
+    assert {c["real"]: c["fake"] for c in columns}["site.region"] == "place.area"
+    assert name_warnings("_id", "_id") == [] and name_warnings("cost", "cost")

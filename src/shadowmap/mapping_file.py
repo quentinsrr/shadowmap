@@ -38,6 +38,9 @@ GENERIC = frozenset(
 )
 
 
+STANDARD = frozenset({"_id"})  # names every database of a kind has: showing them reveals nothing
+
+
 def _tokens(name: str) -> set[str]:
     return {t for t in re.split(r"[^a-z0-9]+", name.lower()) if len(t) >= 3 and t not in GENERIC}
 
@@ -45,13 +48,31 @@ def _tokens(name: str) -> set[str]:
 def name_warnings(real: str, fake: str) -> list[str]:
     """Reasons why a fake name may still reveal the real one."""
     out = []
-    if fake.lower() == real.lower():
+    if fake.lower() == real.lower() and real not in STANDARD:
         out.append("same as the real name")
     elif shared := sorted(_tokens(real) & _tokens(fake)):
         out.append(f"shares {', '.join(shared)} with the real name")
     elif len(fake) >= 4 and fake.lower() in real.lower():
         out.append("contained in the real name")
     return out
+
+
+def _follow_prefix(doc: Any, path: list[Any], old: str, new: str) -> None:
+    """Nested MongoDB fields share their parents' fake names: a parent's new name reaches its siblings."""
+    if len(path) != 6 or path[4] != "columns":
+        return
+    old_parts, new_parts = old.split("."), new.split(".")
+    if len(old_parts) != len(new_parts) or len(old_parts) < 2:
+        return
+    table = doc["schemas"][path[1]]["tables"][path[3]]
+    for depth in range(1, len(old_parts)):
+        before, after = ".".join(old_parts[:depth]), ".".join(new_parts[:depth])
+        if before == after:
+            continue
+        for column in table.get("columns") or []:
+            fake = str(column.get("fake", ""))
+            if fake.startswith(before + "."):
+                column["fake"] = after + fake[len(before) :]
 
 
 def _empty(value: Any) -> bool:
@@ -160,6 +181,7 @@ class MappingFile:
                         raise ConfigError(f"no mapping entry at {path!r}")
                     node[path[-1]] = fake
                 elif isinstance(node, dict) and "fake" in node:
+                    _follow_prefix(doc, path, str(node["fake"]), fake)
                     node["fake"] = fake
                 else:
                     raise ConfigError(f"no mapping entry at {path!r}")

@@ -609,7 +609,7 @@ views.mapping = async () => {
   const warningsOf = r => {
     const real = r.real.toLowerCase(), fake = r.value.trim().toLowerCase();
     const tokens = s => new Set(s.split(/[^a-z0-9]+/).filter(t => t.length >= 3 && !generic.has(t)));
-    if (fake === real) return ["same as the real name"];
+    if (fake === real && real !== "_id") return ["same as the real name"];
     const shared = [...tokens(real)].filter(t => tokens(fake).has(t)).sort();
     if (shared.length) return [`shares ${shared.join(", ")} with the real name`];
     if (fake.length >= 4 && real.includes(fake)) return ["contained in the real name"];

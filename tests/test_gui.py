@@ -304,3 +304,35 @@ def test_review_before_generate(served):
     shutil.rmtree(ws)
     status, data = call("/api/review")
     assert status == 412 and data["not_generated"]
+
+
+def test_mongodb_project_from_the_page(served, tmp_path):
+    call, _, _ = served
+    samples = tmp_path / "samples.json"
+    samples.write_text(json.dumps({"tickets": [{"_id": 1, "state": "open", "cost": 2.5, "tags": ["a"]}]}))
+    queries = tmp_path / "queries"
+    queries.mkdir()
+    (queries / "open.json").write_text(json.dumps({"collection": "tickets", "find": {"cost": {"$gt": 1}}}))
+    body = {"name": "support", "directory": str(tmp_path / "support"),
+            "databases": [{"ddl": str(samples), "dialect": "mongodb", "default_schema": "crm"}],
+            "queries": [{"path": str(queries / "*.json"), "dialect": ""}]}  # fmt: skip
+    status, out = call("/api/projects/create", body, name="")
+    assert status == 200, out
+    status, data = call("/api/status", name="support")
+    assert data["mapping"]["databases"] == {"mongodb": 1}, data
+    status, out = call("/api/generate", {"depth": 1}, name="support")
+    assert status == 200, out
+    ws = tmp_path / "support" / "workspace"
+    fake = next((ws / "sql").glob("*.json"))
+    assert "tickets" not in fake.read_text() and list((ws / "mongo").rglob("*.jsonl"))
+    fake.write_text(fake.read_text().replace('"$gt"', '"$gte"'))
+    status, items = call("/api/review", name="support")
+    assert status == 200, items
+    (item,) = [i for i in items if i["status"] == "modified"]
+    assert item["applicable"] and item["dialect"] == "mongodb", item
+    assert {"name": "execution", "status": "pass", "detail": ""} in item["checks"]
+    assert '"$gte"' in item["diff"] and '"cost"' in item["real_sql"]
+    assert call("/api/apply", {"names": [item["name"]]}, name="support")[0] == 200
+    assert '"$gte"' in (queries / "open.json").read_text()
+    rows = call("/api/mapping", name="support")[1]["rows"]
+    assert any(r["database"] == "mongodb" and "." not in r["fake"] for r in rows)
