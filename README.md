@@ -35,6 +35,7 @@ shadowmap agent -w /tmp/shadow-ws --allow-host <model API host> -- <agent comman
 
 shadowmap review -w /tmp/shadow-ws            # what changed, checks, real translation, diff
 shadowmap review -w /tmp/shadow-ws --apply    # write accepted files to the real project, file by file
+shadowmap gui -w /tmp/shadow-ws               # same review in a local web page, plus renaming of the mapping
 
 # Or file by file
 shadowmap validate -w /tmp/shadow-ws /tmp/shadow-ws/sql/monthly_revenue.sql
@@ -54,6 +55,7 @@ every section of the file.
 | `generate` | build the workspace, optionally a slice (`--table`, `--depth`) | yes |
 | `rewrite` | real SQL to mock SQL | yes |
 | `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
+| `gui` | local web page (127.0.0.1, random token, Host check): review and apply, rename fake names with warnings when one repeats the real name; comments in the mapping are kept | **no** |
 | `reverse` | mock SQL to real SQL, or a diff with `--against` | **no** |
 | `slice` | lineage around a table or column, JSON or Mermaid | yes, except with `--real` |
 | `validate` | leak scan, then contracts on tables or queries | yes |
@@ -97,7 +99,7 @@ side must never run inside the agent.**
 
 | Where | Who runs it | Commands |
 |---|---|---|
-| Your terminal, outside any agent | you | `init`, `generate`, `review`, `rewrite`, `reverse`, `replay`, `slice` |
+| Your terminal, outside any agent | you | `init`, `generate`, `review`, `gui`, `rewrite`, `reverse`, `replay`, `slice` |
 | `shadowmap agent -w workspace -- <agent>` | the agent | its own tools, on the workspace only |
 | Either | either | `validate`, `serve-mcp` (fake names only, warnings name nothing) |
 
@@ -174,6 +176,7 @@ src/shadowmap/
   pseudonyms.py  resolver.py  rewriter.py    names, scopes, verified translation
   lineage.py  contracts.py  replay.py        analysis and gates
   review.py                                  baseline and review of the agent's work
+  gui.py                                     local web page: review/apply and mapping renames
   synth_db.py  env_guard.py  workspace.py    what the agent receives
   sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used
 ```

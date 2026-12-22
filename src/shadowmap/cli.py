@@ -409,6 +409,16 @@ def sandbox(
     raise typer.Exit(run_sandboxed(sandbox_command(argv, workspace, ctx.base, env, ro or (), rw or (), net)))
 
 
+def _review_items(ctx: Context, workspace: Path, quiet: bool = False) -> list:
+    guard = ctx.guard(quiet)
+    guard.enforce(guard.scan_tree(workspace))
+    scope = ctx.scope(workspace)
+    paths = list(ctx.query_paths().values())
+    new_dir = paths[0].parent if paths else ctx.base / "sql"
+    with open_sandbox(_database(workspace), scope) as con:
+        return review(scope, ctx.rewriter, con, workspace, ctx.base, new_dir)
+
+
 @command("review")
 def review_(
     config: ConfigOpt = DEFAULT_CONFIG,
@@ -418,13 +428,7 @@ def review_(
 ) -> None:
     """Review the agent's work: changed files, checks, real translation and diff. The output is private."""
     ctx = Context.load(config)
-    guard = ctx.guard()
-    guard.enforce(guard.scan_tree(workspace))
-    scope = ctx.scope(workspace)
-    paths = list(ctx.query_paths().values())
-    new_dir = paths[0].parent if paths else ctx.base / "sql"
-    with open_sandbox(_database(workspace), scope) as con:
-        items = review(scope, ctx.rewriter, con, workspace, ctx.base, new_dir)
+    items = _review_items(ctx, workspace)
     changed = [i for i in items if i.status != "unchanged"]
     typer.echo(f"{len(items)} file(s): {len(changed)} changed")
     failed = False
@@ -449,6 +453,30 @@ def review_(
             typer.echo(f"   written: {item.target}")
     if failed:
         raise typer.Exit(1)
+
+
+@command()
+def gui(
+    config: ConfigOpt = DEFAULT_CONFIG,
+    workspace: WorkspaceOpt = DEFAULT_WORKSPACE,
+    port: Annotated[int, typer.Option(help="Local port, 0 picks a free one")] = 0,
+) -> None:
+    """Local web page to review and apply the agent's work, and to rename the mapping. Shows real names."""
+    from .gui import Gui
+
+    Context.load(config)  # fails early on an invalid mapping or under an agent
+    page = Gui(
+        config, workspace, config.resolve().parent, lambda: _review_items(Context.load(config), workspace)
+    )
+    server = page.server(port)
+    typer.echo(f"http://127.0.0.1:{server.server_address[1]}/?t={page.token}")
+    typer.echo("Open this address in your browser. Ctrl+C stops the server.", err=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
