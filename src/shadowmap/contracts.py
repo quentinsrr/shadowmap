@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 import duckdb
@@ -242,8 +243,10 @@ def _check_result(con: duckdb.DuckDBPyConnection, contract: QueryContract, repor
     report.add(f"at least {contract.min_rows} row(s)", rows >= contract.min_rows, f"{rows} row(s)")
 
 
-def check_mongo(config: ShadowConfig, rewriter: Rewriter, text: str, subject: str = "query") -> Report:
-    """A MongoDB query file is checked on its structure; there is no mock server to run it on."""
+def check_mongo(
+    config: ShadowConfig, rewriter: Rewriter, text: str, subject: str = "query", workspace: Path | None = None
+) -> Report:
+    """A MongoDB query file is checked on its structure, then run on the mock collections when it can be."""
     report = Report(subject=subject)
     mongo = rewriter.using(MONGODB)
     try:
@@ -263,7 +266,20 @@ def check_mongo(config: ShadowConfig, rewriter: Rewriter, text: str, subject: st
         mock[0].reads == real[0].reads and mock[0].target == real[0].target,
         "collections differ after translation",
     )
-    report.checks.append(
-        Check(name="execution", status="skip", detail="MongoDB queries are not run on mocks")
-    )
+    if workspace is None:
+        report.checks.append(Check(name="execution", status="skip", detail="no workspace given"))
+    elif mock[0].target is not None or '"$out"' in text or '"$merge"' in text:
+        report.checks.append(Check(name="execution", status="skip", detail="queries that write are not run"))
+    else:
+        from .mongo_eval import NotRunnable, QueryError, run_query
+
+        try:
+            run_query(workspace, text)
+            report.add("execution", True)
+        except NotRunnable as e:
+            report.checks.append(
+                Check(name="execution", status="skip", detail=f"not supported on mocks: {e}")
+            )
+        except QueryError as e:
+            report.add("execution", False, str(e))
     return report

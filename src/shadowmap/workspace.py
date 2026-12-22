@@ -29,6 +29,7 @@ Everything here is synthetic: names, values and data.
 Rules: one statement per file, only tables and columns from `schema.sql`, no templating.
 A MongoDB query file is one JSON object: `{"collection": ..., "find": {...}, "projection": {...},
 "sort": {...}, "limit": n}` or `{"collection": ..., "aggregate": [stages]}`.
+Run one on the mock collections with `shadowmap mongo-run sql/<file>.json -w .`.
 """
 
 

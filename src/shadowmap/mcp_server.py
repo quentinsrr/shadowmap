@@ -12,6 +12,7 @@ from typing import IO, Any
 
 import duckdb
 
+from . import __version__
 from .config import ShadowConfig
 from .contracts import check_query
 from .env_guard import LeakGuard
@@ -42,6 +43,15 @@ TOOLS = [
         contract={"type": "string", "description": "Contract name"},
     ),
     _tool(
+        "run_mongo",
+        f"Run a MongoDB find or aggregate query on the mock collections (at most {MAX_ROWS} documents)",
+        ["query"],
+        query={
+            "type": "string",
+            "description": 'JSON: {"collection": ..., "find": {...}} or {..., "aggregate": [...]}',
+        },
+    ),
+    _tool(
         "slice",
         "Tables and lineage around a table or a column",
         ["ref"],
@@ -68,6 +78,15 @@ class McpServer:
             contract = self.config.contract(args["contract"]) if args.get("contract") else None
             with open_sandbox(self.database, self.config) as con:
                 return check_query(con, self.config, args["sql"], contract, self.rewriter).to_text()
+        if name == "run_mongo":
+            from .mongo_eval import run_query as run_mongo
+
+            text = args["query"] if isinstance(args["query"], str) else json.dumps(args["query"])
+            statement = self.rewriter.using("mongodb").analyze(text, "fake")[0]
+            if statement.target is not None or '"$out"' in text or '"$merge"' in text:
+                raise ShadowmapError("run_mongo does not run queries that write")
+            docs = run_mongo(self.database.parent, text)
+            return json.dumps({"documents": docs[:MAX_ROWS], "truncated": len(docs) > MAX_ROWS}, default=str)
         if name == "run_query":
             # The resolver only accepts queries on declared tables.
             if len(found := self.rewriter.analyze(args["sql"], "fake")) != 1 or found[0].target:
@@ -106,7 +125,7 @@ class McpServer:
                 result: dict = {
                     "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "shadowmap", "version": "0.1.0"},
+                    "serverInfo": {"name": "shadowmap", "version": __version__},
                 }
             elif method == "ping":
                 result = {}

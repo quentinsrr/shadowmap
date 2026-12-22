@@ -114,7 +114,7 @@ def review(
             contract = next((c for c in config.contracts if c.name == item.target.stem), None)
         mongo = name.endswith(MONGO_SUFFIX)
         if mongo:
-            item.report = check_mongo(config, rewriter, text, name)
+            item.report = check_mongo(config, rewriter, text, name, workspace)
         else:
             item.report = check_query(con, config, text, contract, rewriter, name)
         if item.report.ok:

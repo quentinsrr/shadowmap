@@ -158,7 +158,10 @@ A collection lists its array fields under `arrays` (real paths, such as `tags` o
 `lines.qty`); drafts fill it from the samples. Arrays inside arrays are not supported.
 
 The workspace holds mock collections in `mongo/<database>/<collection>.jsonl` (`mongoimport` reads them). Array fields hold one to three elements.
-Review checks MongoDB files on their structure and translation; they are not executed on the mocks.
+`shadowmap mongo-run query.json -w workspace` runs a query on these mock collections, and the MCP server offers
+the same as `run_mongo`. Review and `validate` run MongoDB files too, with a small engine that covers the common
+stages and operators; a query using something it does not implement is checked on its structure only (`SKIP
+execution`), and queries that write (`$out`, `$merge`) are never run.
 
 ## Guarantees
 

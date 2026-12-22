@@ -187,7 +187,7 @@ def test_mcp(project):
     answers = [json.loads(line) for line in out.getvalue().splitlines()]
     by_id = {a["id"]: a for a in answers}
     assert len(answers) == len(messages)  # one notification without answer, one parse error
-    assert len(by_id[2]["result"]["tools"]) == 4
+    assert len(by_id[2]["result"]["tools"]) == 5
     assert json.loads(by_id[4]["result"]["content"][0]["text"])["rows"] == [[600]]
     assert [by_id[i]["result"]["isError"] for i in range(3, 9)] == [False] * 4 + [True] * 2
     assert by_id[8]["result"]["content"][0]["text"] == "answer blocked by the leak guard"

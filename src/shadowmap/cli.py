@@ -292,10 +292,25 @@ def validate(
             name = contract or Path(source).stem
             rule = ctx.config.contract(name) if contract or name in known else None
             if source.endswith(".json"):
-                reports.append(check_mongo(scope, ctx.rewriter, _read(source), source))
+                reports.append(check_mongo(scope, ctx.rewriter, _read(source), source, workspace))
             else:
                 reports.append(check_query(con, scope, _read(source), rule, ctx.rewriter, source))
     _finish(reports, as_json)
+
+
+@command("mongo-run", real_side=False)
+def mongo_run(
+    source: Annotated[str, typer.Argument(help="MongoDB query file (JSON), or - for stdin")],
+    workspace: WorkspaceOpt = DEFAULT_WORKSPACE,
+    limit: Annotated[int, typer.Option(help="Documents to print at most")] = 20,
+) -> None:
+    """Run a MongoDB query file on the mock collections of the workspace; prints JSON lines."""
+    from .mongo_eval import run_query
+
+    docs = run_query(workspace, _read(source))
+    for doc in docs[:limit]:
+        typer.echo(json.dumps(doc, ensure_ascii=False, default=str))
+    typer.echo(f"{len(docs)} document(s)" + (f", {limit} shown" if len(docs) > limit else ""), err=True)
 
 
 @command()

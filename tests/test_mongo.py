@@ -286,3 +286,101 @@ def test_arrays_in_drafts_and_mock_collections(tmp_path):
     data["schemas"][0]["tables"][0]["arrays"] = ["unknown"]
     with pytest.raises(ValueError, match="not a field"):
         ShadowConfig.model_validate(data)
+
+
+def test_engine_runs_find_and_aggregate(tmp_path):
+    from shadowmap.mongo_eval import NotRunnable, QueryError, run_query
+
+    coll = tmp_path / "mongo" / "db" / "orders.jsonl"
+    coll.parent.mkdir(parents=True)
+    docs = [
+        {
+            "_id": 1,
+            "state": "a",
+            "total": 10,
+            "at": "2025-01-05T10:00:00",
+            "tags": ["x", "y"],
+            "ship": {"town": "p"},
+        },
+        {"_id": 2, "state": "b", "total": 30, "at": "2025-02-01T00:00:00", "tags": ["y"]},
+        {"_id": 3, "state": "a", "total": 5.5, "at": "2025-02-09T00:00:00", "tags": []},
+    ]
+    coll.write_text("\n".join(json.dumps(d) for d in docs))
+    (tmp_path / "mongo" / "db" / "people.jsonl").write_text('{"_id": 9, "order": 1, "name": "n"}\n')
+
+    def run(q):
+        return run_query(tmp_path, json.dumps(q))
+
+    assert [
+        d["_id"] for d in run({"collection": "orders", "find": {"tags": "y"}, "sort": {"total": -1}})
+    ] == [2, 1]
+    assert run({"collection": "orders", "find": {"total": {"$gt": 6}, "ship.town": {"$exists": False}}}) == [
+        docs[1]
+    ]
+    assert run(
+        {"collection": "orders", "find": {"state": {"$in": ["b"]}}, "projection": {"total": 1, "_id": 0}}
+    ) == [{"total": 30}]
+    grouped = run({"collection": "orders", "aggregate": [
+        {"$group": {"_id": {"$dateTrunc": {"date": "$at", "unit": "month"}}, "sum": {"$sum": "$total"},
+                    "n": {"$sum": 1}, "states": {"$addToSet": "$state"}}},
+        {"$sort": {"_id": 1}},
+    ]})  # fmt: skip
+    assert [(g["sum"], g["n"]) for g in grouped] == [(10, 1), (35.5, 2)]
+    unwound = run({"collection": "orders", "aggregate": [{"$unwind": "$tags"}, {"$sortByCount": "$tags"}]})
+    assert unwound[0] == {"_id": "y", "count": 2}
+    joined = run({"collection": "orders", "aggregate": [
+        {"$match": {"_id": 1}},
+        {"$lookup": {"from": "people", "localField": "_id", "foreignField": "order", "as": "who"}},
+        {"$project": {"n": {"$size": "$who"}, "big": {"$cond": [{"$gte": ["$total", 10]}, "yes", "no"]}}},
+    ]})  # fmt: skip
+    assert joined == [{"_id": 1, "n": 1, "big": "yes"}]
+    assert run({"collection": "orders", "aggregate": [{"$count": "k"}]}) == [{"k": 3}]
+    with pytest.raises(NotRunnable):
+        run({"collection": "orders", "aggregate": [{"$graphLookup": {}}]})
+    with pytest.raises(QueryError):
+        run({"collection": "missing", "find": {}})
+    with pytest.raises(QueryError):
+        run({"collection": "orders", "aggregate": [{"$project": {"x": {"$add": ["$state", 1]}}}]})
+
+
+def test_review_runs_mongo_queries_and_mongo_run(project, tmp_path):  # noqa: F811
+    private = project / "private"
+    cfg = private / "shadowmap.yaml"
+    cfg.write_text(cfg.read_text().replace("schemas:\n", "schemas:" + CRM + "\n", 1))
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    good = ws / "sql" / "by_phase.json"
+    good.write_text(json.dumps({"collection": "requests", "aggregate": [{"$sortByCount": "$phase"}]}))
+    report = run("validate", "-w", ws, good)
+    assert "PASS  execution" in report
+    bad = ws / "sql" / "bad.json"
+    bad.write_text(
+        json.dumps({"collection": "requests", "aggregate": [{"$project": {"x": {"$add": ["$phase", 1]}}}]})
+    )
+    assert "FAIL  execution" in run("validate", "-w", ws, bad, code=1)
+    out = run("mongo-run", good, "-w", ws)
+    assert '"count"' in out and "document(s)" in out
+
+
+def test_mcp_run_mongo(project):  # noqa: F811
+    from shadowmap.cli import Context
+    from shadowmap.mcp_server import McpServer
+
+    private = project / "private"
+    cfg = private / "shadowmap.yaml"
+    cfg.write_text(cfg.read_text().replace("schemas:\n", "schemas:" + CRM + "\n", 1))
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    ctx = Context.load(cfg)
+    server = McpServer(ctx.config, ws / "shadow.duckdb", ctx.rewriter, ctx.lineage(), ctx.guard())
+
+    def call(query):
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "run_mongo", "arguments": {"query": json.dumps(query)}}}  # fmt: skip
+        return server.handle(message)["result"]
+
+    ok = call({"collection": "requests", "aggregate": [{"$count": "n"}]})
+    assert not ok["isError"] and '"n": 40' in ok["content"][0]["text"]
+    assert call({"collection": "requests", "aggregate": [{"$out": "copy"}]})["isError"]
+    refused = call({"collection": "tickets", "find": {}})
+    assert refused["isError"] and "tickets" not in refused["content"][0]["text"]
