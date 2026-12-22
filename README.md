@@ -128,6 +128,34 @@ queries:
 Pseudonyms are shared. A real file is translated back in the dialect of its pattern; a new file written by the
 agent goes back in the dialect of the database it reads. A query mixing databases of different dialects is refused.
 
+### MongoDB
+
+A schema with `dialect: mongodb` is a MongoDB database: its tables are collections, its columns are fields, and
+nested fields are dotted names (`address.city`, with a fake name at each level). Queries are JSON files, the form
+most pipelines keep them in (Python drivers, Airflow, dbt-style repositories):
+
+```json
+{"collection": "orders", "find": {"status": "paid"}, "projection": {"amount": 1}, "sort": {"created_at": -1}, "limit": 10}
+{"collection": "orders", "aggregate": [{"$match": {...}}, {"$lookup": {...}}, {"$group": {...}}]}
+```
+
+`*.json` files matched by `queries` are MongoDB queries. They are translated on their structure, with the shape of
+the document followed from stage to stage: `$match`, `$project`, `$addFields`/`$set`, `$unset`, `$group`, `$sort`,
+`$limit`, `$skip`, `$sample`, `$unwind`, `$lookup` (with `let`/`pipeline`), `$count`, `$sortByCount`,
+`$replaceRoot`/`$replaceWith`, `$facet`, `$out`, `$merge`, query operators and most expression operators.
+Values compared to fields are pseudonymised like SQL literals. An unknown field, operator or stage is refused;
+`$where`, `$function` and JavaScript never pass.
+
+The mapping of a database is drafted from sample documents or validators, one JSON object by collection
+(`{"orders": [{...}, {...}], "events": {"$jsonSchema": {...}}}`):
+
+```bash
+shadowmap import-ddl samples.json --dialect mongodb --default-schema shop
+```
+
+The workspace holds mock collections in `mongo/<database>/<collection>.jsonl` (`mongoimport` reads them).
+Review checks MongoDB files on their structure and translation; they are not executed on the mocks.
+
 ## Guarantees
 
 - **Closed vocabulary.** Every identifier is resolved in its scope. Undeclared, ambiguous or colliding names

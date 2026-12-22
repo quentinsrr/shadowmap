@@ -322,7 +322,7 @@ function splitArgs(text) {
   if (word !== null) out.push(word);
   return out;
 }
-const DIALECTS = ["postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift"];
+const DIALECTS = ["postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift", "mongodb"];
 function badge(text, kind = "") { return el("span", { class: "badge " + kind }, text); }
 function when(iso) { return iso ? new Date(iso).toLocaleString() : "—"; }
 function diffBlock(text) {
@@ -598,7 +598,8 @@ views.mapping = async () => {
     const out = new Map(), seen = new Map();
     for (const r of rows) {
       const v = r.value.trim();
-      if (!(r.kind === "env" ? ENV_NAME : NAME).test(v)) out.set(r, r.kind === "env" ? "letters, digits and _ only" : "lower case letters, digits and _ only");
+      const nested = r.kind === "column" && r.database === "mongodb" && v.split(".").every(p => NAME.test(p));
+      if (!nested && !(r.kind === "env" ? ENV_NAME : NAME).test(v)) out.set(r, r.kind === "env" ? "letters, digits and _ only" : "lower case letters, digits and _ only");
       const key = r.kind + "|" + r.scope + "|" + v.toLowerCase();
       if (seen.has(key)) { out.set(r, "used twice in the same place"); out.set(seen.get(key), "used twice in the same place"); }
       seen.set(key, r);
@@ -816,7 +817,7 @@ views.sources = async () => {
     card("Databases", el("div", {}, databases,
       el("p", { class: "help muted" }, "A query that reads tables of one database is translated back in that database's dialect.")), saveButton()),
     card("Add a database", el("div", { class: "form" },
-      el("label", {}, "DDL file"), el("div", {}, ddl, el("div", { class: "help" }, "Export of CREATE TABLE statements (pg_dump --schema-only, DBMS_METADATA, SQL Developer…).")),
+      el("label", {}, "DDL file"), el("div", {}, ddl, el("div", { class: "help" }, "Export of CREATE TABLE statements (pg_dump --schema-only, DBMS_METADATA, SQL Developer…). For mongodb: a JSON file {\"collection\": [sample documents] or {\"$jsonSchema\": …}}, and the database name as schema.")),
       el("label", {}, "Dialect"), el("div", {}, ddlDialect),
       el("label", {}, "Schema of unqualified tables"), el("div", {}, ddlSchema),
       el("label", {}, ""), el("div", { class: "actions" }, importDb))),
@@ -894,9 +895,9 @@ views.projects = async () => {
       el("label", {}, "Name"), el("div", {}, name),
       el("label", {}, "Private folder"), el("div", {}, dir, el("div", { class: "help" }, "Holds shadowmap.yaml and the pseudonyms. Keep it outside your repositories; the workspace is created inside.")),
       el("label", {}, "Databases"), el("div", {}, dbs, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => addDb("oracle") }, "Add a database")),
-        el("div", { class: "help" }, "One DDL file per database (CREATE TABLE statements), each with its dialect and the schema of its unqualified tables.")),
+        el("div", { class: "help" }, "One DDL file per database (CREATE TABLE statements), each with its dialect and the schema of its unqualified tables. MongoDB: a JSON file of sample documents by collection, the database name as schema.")),
       el("label", {}, "Real query files"), el("div", {}, queries, el("div", { class: "actions" }, el("button", { class: "btn", onclick: addQuery }, "Add a pattern")),
-        el("div", { class: "help" }, "Optional: the SQL the agent will work on. Globs, ** for sub-folders.")),
+        el("div", { class: "help" }, "Optional: the queries the agent will work on. Globs, ** for sub-folders; .json files are MongoDB queries.")),
       el("label", {}, ""), el("div", { class: "actions" }, create)),
       null),
     card("Add an existing mapping", el("div", { class: "form" },

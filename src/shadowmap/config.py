@@ -34,10 +34,15 @@ TYPE_FAMILIES = {
 }
 
 
+MONGODB = "mongodb"
+
+
 def known_dialect(name: str) -> str:
-    """A dialect name sqlglot can parse, lowercased."""
+    """A dialect name sqlglot can parse, or `mongodb`, lowercased."""
     from sqlglot.dialects.dialect import Dialect
 
+    if name.lower() == MONGODB:
+        return MONGODB
     try:
         Dialect.get_or_raise(sqlglot_name(name.lower()))
     except ValueError as e:
@@ -221,6 +226,8 @@ class ShadowConfig(Strict):
     @field_validator("real_dialect")
     @classmethod
     def _known_real_dialect(cls, value: str) -> str:
+        if known_dialect(value) == MONGODB:
+            raise ValueError("real_dialect is the default SQL dialect: set `dialect: mongodb` on schemas")
         return known_dialect(value)
 
     real_env_file: str | None = None
@@ -271,13 +278,15 @@ class ShadowConfig(Strict):
 
     # ---- vocabulary ----------------------------------------------------------------------------
     def _pairs(self) -> list[tuple[str, str]]:
+        """Every (real, fake) name pair; nested MongoDB fields count once per level."""
         pairs = []
         for s in self.schemas:
             pairs.append((s.real, s.fake))
             for t in s.tables:
                 pairs.append((t.real, t.fake))
-                pairs.extend((c.real, c.fake) for c in t.columns)
-        return pairs
+                for c in t.columns:
+                    pairs.extend(zip(c.real.split("."), c.fake.split("."), strict=False))
+        return list(dict.fromkeys(pairs))
 
     @cached_property
     def real_to_fake(self) -> dict[str, dict[str, str]]:
@@ -315,10 +324,34 @@ class ShadowConfig(Strict):
     # ---- validation ----------------------------------------------------------------------------
     @model_validator(mode="after")
     def _validate(self) -> ShadowConfig:
+        self._check_nested()
         self._check_duplicates()
         self._check_fake_names()
         self._check_references()
         return self
+
+    def _check_nested(self) -> None:
+        """Dotted names are nested MongoDB fields: same depth on both sides, one fake name per prefix."""
+        for s in self.schemas:
+            for t in s.tables:
+                prefixes: dict[str, str] = {}
+                for c in t.columns:
+                    real, fake = c.real.split("."), c.fake.split(".")
+                    if len(real) == 1 and len(fake) == 1:
+                        continue
+                    if s.dialect != MONGODB:
+                        raise ValueError(f"{s.real}.{t.real}: dotted column names need `dialect: mongodb`")
+                    if len(real) != len(fake) or not all(real) or not all(fake):
+                        raise ValueError(f"{t.real}.{c.real}: real and fake names must have the same depth")
+                    for i in range(1, len(real)):
+                        r, f = ".".join(real[:i]), ".".join(fake[:i])
+                        if prefixes.setdefault(r, f) != f:
+                            raise ValueError(f"{t.real}.{r}: one real field has two fake names")
+                    if c.references or c.derived_from:
+                        raise ValueError(f"{t.real}.{c.real}: nested fields cannot reference other columns")
+                for c in t.columns:
+                    if "." not in c.real and c.real in prefixes:
+                        raise ValueError(f"{t.real}.{c.real} is both a field and a sub-document")
 
     def _check_duplicates(self) -> None:
         def unique(items: list[Any], where: str) -> None:
@@ -375,6 +408,10 @@ class ShadowConfig(Strict):
                 if not c.references:
                     continue
                 target, parent = self.lookup(c.references)
+                if (self.tables[target[:2]][0].dialect == MONGODB) != (
+                    self.tables[key][0].dialect == MONGODB
+                ):
+                    raise ValueError(f"{c.references!r}: a reference cannot cross from MongoDB to SQL")
                 if not self.tables[target[:2]][1].is_unique(parent):
                     raise ValueError(f"{c.references!r} is referenced but is neither primary key nor unique")
                 if parent.family != c.family:
@@ -443,7 +480,7 @@ def query_sources(config: ShadowConfig, base: Path) -> dict[Path, str]:
         if not matches:
             raise ConfigError(f"queries pattern {pattern!r} matches no file")
         for path in matches:
-            chosen = dialect or config.real_dialect
+            chosen = dialect or (MONGODB if path.suffix.lower() == ".json" else config.real_dialect)
             if found.setdefault(path, chosen) != chosen:
                 raise ConfigError(f"{path} is matched by two query patterns with different dialects")
     return dict(sorted(found.items()))

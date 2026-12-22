@@ -74,7 +74,9 @@ class DraftMapping:
         lines.append(yaml.safe_dump(head, sort_keys=False).rstrip())
         lines.append("schemas:")
         for s in self.data["schemas"]:
-            lines += [f"  - real: {_scalar(s['real'])}", f"    fake: {s['fake']}", "    tables:"]
+            lines += [f"  - real: {_scalar(s['real'])}", f"    fake: {s['fake']}"]
+            lines += [f"    dialect: {s['dialect']}"] if s.get("dialect") else []
+            lines.append("    tables:")
             for t in s["tables"]:
                 lines += [
                     f"      - real: {_scalar(t['real'])}",
@@ -259,7 +261,14 @@ def _names(prefix: str, count: int, taken: set[str], width: int) -> list[str]:
 def draft_mapping(
     sql: str, dialect: str = "postgres", default_schema: str = "public", taken: frozenset[str] = frozenset()
 ) -> DraftMapping:
-    """`taken`: fake names already used, when the draft joins an existing mapping."""
+    """`taken`: fake names already used, when the draft joins an existing mapping.
+
+    For `mongodb`, `sql` holds sample documents or validators by collection (see `mongo_import`).
+    """
+    if dialect.lower() == "mongodb":
+        from .mongo_import import draft_collections
+
+        return draft_collections(sql, default_schema, taken)
     reader = _Reader(dialect, default_schema)
     reader.read(sql)
     if not reader.tables:

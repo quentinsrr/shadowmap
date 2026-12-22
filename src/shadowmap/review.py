@@ -15,12 +15,14 @@ from typing import Literal
 
 import duckdb
 
-from .config import ShadowConfig
-from .contracts import Report, check_query
+from .config import MONGODB, ShadowConfig
+from .contracts import Report, check_mongo, check_query
 from .errors import ConfigError, ShadowmapError
 from .rewriter import Rewriter
 
 Status = Literal["unchanged", "modified", "new", "deleted"]
+MONGO_SUFFIX = ".json"
+SUFFIXES = (".sql", MONGO_SUFFIX)
 
 
 def _digest(text: str) -> str:
@@ -36,10 +38,11 @@ def save_baseline(private_dir: Path, workspace: Path, sources: dict[str, Path], 
     """`sources` maps real stems to real files. Records the fake file each one became."""
     files = {}
     for stem, real in sources.items():
-        name = f"{rewriter.file_name(stem)}.sql"
-        fake = workspace / "sql" / name
-        if fake.is_file():
-            files[name] = {"real": str(real.resolve()), "sha": _digest(fake.read_text(encoding="utf-8"))}
+        for suffix in SUFFIXES:
+            name = f"{rewriter.file_name(stem)}{suffix}"
+            fake = workspace / "sql" / name
+            if fake.is_file():
+                files[name] = {"real": str(real.resolve()), "sha": _digest(fake.read_text(encoding="utf-8"))}
     path = baseline_path(private_dir, workspace)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -86,7 +89,11 @@ def review(
 ) -> list[FileReview]:
     """`dialect_of(real path, fake SQL)` picks the dialect of each real file; default: the mapping's."""
     baseline = load_baseline(private_dir, workspace)["files"]
-    present = {p.name: p for p in sorted((workspace / "sql").glob("*.sql")) if not p.is_symlink()}
+    present = {
+        p.name: p
+        for p in sorted((workspace / "sql").iterdir() if (workspace / "sql").is_dir() else [])
+        if p.suffix in SUFFIXES and p.is_file() and not p.is_symlink()
+    }
     out: list[FileReview] = []
     for name in sorted(set(baseline) | set(present)):
         if name not in present:
@@ -101,14 +108,21 @@ def review(
         else:
             # A file created by the agent: its name may be a pseudonym of a real name, or the agent's own.
             stem = rewriter.store.aliases.get(Path(name).stem.lower(), Path(name).stem)
-            item = FileReview(name, "new", new_dir / f"{stem}.sql")
+            item = FileReview(name, "new", new_dir / f"{stem}{Path(name).suffix}")
         contract = None
         if item.target is not None:
             contract = next((c for c in config.contracts if c.name == item.target.stem), None)
-        item.report = check_query(con, config, text, contract, rewriter, name)
+        mongo = name.endswith(MONGO_SUFFIX)
+        if mongo:
+            item.report = check_mongo(config, rewriter, text, name)
+        else:
+            item.report = check_query(con, config, text, contract, rewriter, name)
         if item.report.ok:
             try:
-                item.dialect = dialect_of(item.target, text) if dialect_of else rewriter.dialect
+                if mongo:
+                    item.dialect = MONGODB
+                else:
+                    item.dialect = dialect_of(item.target, text) if dialect_of else rewriter.dialect
                 real = rewriter.using(item.dialect)
                 item.real_sql = real.reverse(text)
             except ShadowmapError as e:

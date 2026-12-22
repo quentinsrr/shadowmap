@@ -8,11 +8,11 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from .config import ShadowConfig
+from .config import MONGODB, ShadowConfig
 from .env_guard import LeakGuard, mock_env, render_env
 from .errors import ConfigError
 from .rewriter import Rewriter
-from .synth_db import build_database, schema_ddl
+from .synth_db import build_database, schema_ddl, sql_part
 
 DATABASE = "shadow.duckdb"
 MANIFEST = "manifest.json"
@@ -22,10 +22,13 @@ Everything here is synthetic: names, values and data.
 
 - `schema.sql`: schema of the mock database
 - `shadow.duckdb`: mock database (DuckDB)
-- `sql/`: queries to work on, in DuckDB dialect
+- `sql/`: queries to work on: `.sql` files in DuckDB dialect, `.json` files are MongoDB queries
+- `mongo/<database>/<collection>.jsonl`: mock MongoDB collections, if any (fields in `manifest.json`)
 - `.env`: mock environment variables
 
 Rules: one statement per file, only tables and columns from `schema.sql`, no templating.
+A MongoDB query file is one JSON object: `{"collection": ..., "find": {...}, "projection": {...},
+"sort": {...}, "limit": n}` or `{"collection": ..., "aggregate": [stages]}`.
 """
 
 
@@ -44,7 +47,11 @@ def manifest(config: ShadowConfig) -> dict:
             if c.values:
                 item["allowed"] = list(c.values.values())
             columns.append(item)
-        tables.append({"table": f"{schema.fake}.{table.fake}", "rows": table.rows, "columns": columns})
+        entry = {"table": f"{schema.fake}.{table.fake}", "rows": table.rows, "columns": columns}
+        if schema.dialect == MONGODB:
+            entry["store"] = MONGODB
+            entry["file"] = f"mongo/{schema.fake}/{table.fake}.jsonl"
+        tables.append(entry)
     return {"generator": "shadowmap", "tables": tables}
 
 
@@ -86,15 +93,16 @@ def build_workspace(
     stage = Path(tempfile.mkdtemp(prefix=".shadowmap-", dir=out.parent))
     try:
         (stage / ".env").write_text(render_env(mock_env(config)), encoding="utf-8")
-        (stage / "schema.sql").write_text(schema_ddl(config), encoding="utf-8")
+        (stage / "schema.sql").write_text(schema_ddl(sql_part(config)), encoding="utf-8")
         (stage / MANIFEST).write_text(json.dumps(manifest(config), indent=2) + "\n", encoding="utf-8")
         (stage / "AGENTS.md").write_text(GUIDE, encoding="utf-8")
         (stage / "sql").mkdir()
         for stem, sql in (queries or {}).items():
-            (stage / "sql" / f"{rewriter.file_name(stem)}.sql").write_text(
-                rewriter.using((dialects or {}).get(stem)).forward(sql), encoding="utf-8"
+            translator = rewriter.using((dialects or {}).get(stem))
+            (stage / "sql" / f"{rewriter.file_name(stem)}{translator.suffix}").write_text(
+                translator.forward(sql), encoding="utf-8"
             )
-        counts = build_database(config, stage / DATABASE)
+        counts = build_database(config, stage / DATABASE, stage / "mongo")
         guard.enforce(guard.scan_tree(stage))
         if out.exists():
             shutil.rmtree(out)

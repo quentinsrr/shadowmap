@@ -21,7 +21,9 @@ from .ddl_import import draft_mapping
 from .errors import ConfigError, ShadowmapError
 
 #: Dialects offered in the interface; any dialect sqlglot knows is accepted in the file.
-DIALECTS = ("postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift")
+DIALECTS = (
+    "postgres", "oracle", "duckdb", "mysql", "tsql", "snowflake", "bigquery", "sqlite", "redshift", "mongodb",
+)  # fmt: skip
 LISTS = ("safe_identifiers", "safe_literals", "allow_terms", "agent.markers", "agent.hosts", "agent.command")
 
 

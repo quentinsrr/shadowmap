@@ -169,7 +169,7 @@ def browse(path: str, show: str = "all") -> dict[str, Any]:
     folder = folder.resolve()
     if not folder.is_dir():
         raise ConfigError(f"{folder} is not a folder")
-    suffixes = {"sql": (".sql", ".ddl"), "yaml": (".yaml", ".yml")}.get(show)
+    suffixes = {"sql": (".sql", ".ddl", ".json"), "yaml": (".yaml", ".yml")}.get(show)
     entries = []
     try:
         children = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))

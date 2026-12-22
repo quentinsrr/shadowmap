@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import random
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
-from .config import Column, ShadowConfig, TableKey
+from .config import MONGODB, Column, ShadowConfig, TableKey
 from .errors import SynthesisError
 
 MAX_TRIES = 200
@@ -213,9 +215,64 @@ def populate(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> dict[str, 
     return counts
 
 
-def build_database(config: ShadowConfig, path: Path | str = ":memory:") -> dict[str, int]:
+def sql_part(config: ShadowConfig) -> ShadowConfig:
+    """The mapping without its MongoDB collections."""
+    return config.subset({k for k, (s, _) in config.tables.items() if s.dialect != MONGODB})
+
+
+def _flat(config: ShadowConfig) -> ShadowConfig:
+    """Nested fields become `a__b` columns so that DuckDB can synthesise them."""
+    data = config.model_dump()
+    for s in data["schemas"]:
+        for t in s["tables"]:
+            for c in t["columns"]:
+                c["real"], c["fake"] = c["real"].replace(".", "__"), c["fake"].replace(".", "__")
+    return ShadowConfig.model_validate(data)
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, (Decimal, uuid.UUID)):
+        return float(value) if isinstance(value, Decimal) else str(value)
+    return value
+
+
+def _document(columns: list[Column], row: tuple) -> dict[str, Any]:
+    doc: dict[str, Any] = {}
+    for c, value in zip(columns, row, strict=True):
+        *parents, leaf = c.fake.split(".")
+        level = doc
+        for p in parents:
+            level = level.setdefault(p, {})
+        if value is not None:
+            level[leaf] = _json(value)
+    return doc
+
+
+def build_database(
+    config: ShadowConfig, path: Path | str = ":memory:", collections: Path | None = None
+) -> dict[str, int]:
+    """Fill the SQL tables in `path`; MongoDB collections go to `collections/<db>/<coll>.jsonl`."""
     with duckdb.connect(str(path)) as con:
-        return populate(con, config)
+        counts = populate(con, sql_part(config))
+    mongo = [(s, t) for s, t in config.tables.values() if s.dialect == MONGODB]
+    if not mongo:
+        return counts
+    if collections is None:
+        raise SynthesisError("MongoDB collections need a directory")
+    flat = _flat(config.subset({k for k, (s, _) in config.tables.items() if s.dialect == MONGODB}))
+    with duckdb.connect() as con:
+        populate(con, flat)
+        for s, t in mongo:
+            rows = con.execute(f"SELECT * FROM {s.fake}.{t.fake}").fetchall()
+            target = collections / s.fake / f"{t.fake}.jsonl"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("w", encoding="utf-8") as f:
+                for row in rows:
+                    f.write(json.dumps(_document(t.columns, row), ensure_ascii=False) + "\n")
+            counts[f"{s.fake}.{t.fake}"] = len(rows)
+    return counts
 
 
 def open_sandbox(
@@ -228,7 +285,7 @@ def open_sandbox(
 
 
 def lock_down(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> None:
-    schemas = ",".join(s.fake for s in config.schemas)
+    schemas = ",".join(s.fake for s in config.schemas if s.dialect != MONGODB)
     if schemas:
         con.execute(f"SET search_path = '{schemas}'")
     con.execute("SET enable_external_access = false")

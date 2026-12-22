@@ -6,18 +6,21 @@ or that would come back different, raises instead of silently changing the query
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 
-from .config import ShadowConfig
+from .config import MONGODB, ShadowConfig
 from .dialects import builtins, canonical, sqlglot_name
 from .env_guard import LeakGuard
 from .errors import UnsupportedSQLError
 from .pseudonyms import Direction, Names, PseudonymStore
 from .resolver import Resolver, Statement
+
+if TYPE_CHECKING:
+    from .mongo import MongoRewriter
 
 Side = Literal["real", "fake"]
 MOCK_DIALECT = "duckdb"
@@ -35,6 +38,8 @@ def _comparable(tree: exp.Expression) -> exp.Expression:
 class Rewriter:
     """Public API: `forward` (real to fake) and `reverse` (fake to real)."""
 
+    suffix = ".sql"
+
     def __init__(self, config: ShadowConfig, store: PseudonymStore | None = None) -> None:
         self.config = config
         self.store = store if store is not None else PseudonymStore()
@@ -45,11 +50,15 @@ class Rewriter:
     def dialect(self) -> str:
         return self.config.real_dialect
 
-    def using(self, dialect: str | None) -> Rewriter:
+    def using(self, dialect: str | None) -> Rewriter | MongoRewriter:
         """The same mapping and pseudonyms, for real SQL written in another dialect."""
         if not dialect:
             return self
         key = dialect.lower()
+        if key == MONGODB and key not in self._siblings:
+            from .mongo import MongoRewriter
+
+            self._siblings[key] = MongoRewriter(self.config, self.store, self._siblings)
         if key not in self._siblings:
             sibling = Rewriter(self.config.model_copy(update={"real_dialect": key}), self.store)
             sibling._siblings = self._siblings

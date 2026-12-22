@@ -8,7 +8,7 @@ import duckdb
 from pydantic import BaseModel, Field
 from sqlglot import exp
 
-from .config import TYPE_FAMILIES, OutputColumn, QueryContract, ShadowConfig, TableKey
+from .config import MONGODB, TYPE_FAMILIES, OutputColumn, QueryContract, ShadowConfig, TableKey
 from .errors import ShadowmapError
 from .rewriter import Rewriter
 
@@ -240,3 +240,30 @@ def _check_result(con: duckdb.DuckDBPyConnection, contract: QueryContract, repor
             return
     rows = _count(con, "SELECT count(*) FROM shadow_result")
     report.add(f"at least {contract.min_rows} row(s)", rows >= contract.min_rows, f"{rows} row(s)")
+
+
+def check_mongo(config: ShadowConfig, rewriter: Rewriter, text: str, subject: str = "query") -> Report:
+    """A MongoDB query file is checked on its structure; there is no mock server to run it on."""
+    report = Report(subject=subject)
+    mongo = rewriter.using(MONGODB)
+    try:
+        mock = mongo.analyze(text, "fake")
+    except ShadowmapError as e:
+        report.add("parse", False, str(e))
+        return report
+    report.add("parse", True)
+    try:
+        real = mongo.analyze(mongo.reverse(text), "real")
+    except ShadowmapError as e:
+        report.add("translation", False, str(e))
+        return report
+    report.add("translation", True)
+    report.add(
+        "collections compatible with the real schema",
+        mock[0].reads == real[0].reads and mock[0].target == real[0].target,
+        "collections differ after translation",
+    )
+    report.checks.append(
+        Check(name="execution", status="skip", detail="MongoDB queries are not run on mocks")
+    )
+    return report
