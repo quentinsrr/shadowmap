@@ -336,3 +336,18 @@ def test_mongodb_project_from_the_page(served, tmp_path):
     assert '"$gte"' in (queries / "open.json").read_text()
     rows = call("/api/mapping", name="support")[1]["rows"]
     assert any(r["database"] == "mongodb" and "." not in r["fake"] for r in rows)
+
+
+def test_names_csv_from_the_page(served):
+    call, _, _ = served
+    status, data = call("/api/mapping/csv")
+    assert status == 200 and data["csv"].startswith("kind,scope,real,fake\n")
+    version = call("/api/mapping")[1]["version"]
+    edited = data["csv"].replace(
+        "table,boutique_prod,tbl_clients,customers", "table,boutique_prod,tbl_clients,buyers"
+    )
+    assert edited != data["csv"]
+    assert call("/api/mapping/csv", {"csv": edited, "version": version}) == (200, {"saved": 1})
+    stale = edited.replace("tbl_clients,buyers", "tbl_clients,patrons")
+    assert call("/api/mapping/csv", {"csv": stale, "version": version})[0] == 409
+    assert call("/api/mapping/csv", {"csv": "a,b\n", "version": call("/api/mapping")[1]["version"]})[0] == 400

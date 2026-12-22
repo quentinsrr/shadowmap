@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
@@ -564,6 +565,54 @@ def import_ddl(
     typer.echo(f"added {tables} table(s) from {ddl} ({dialect}); rename the fake names before `generate`")
     for note in notes:
         typer.echo(f"note: {note}", err=True)
+
+
+@command("export-names")
+def export_names(
+    out: Annotated[Path, typer.Argument(help="CSV file to write (it holds real names: keep it private)")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+) -> None:
+    """Write every name as kind,scope,real,fake, to rename the fake names in a spreadsheet."""
+    from .mapping_file import MappingFile
+
+    out.write_text(MappingFile(config).export_csv(), encoding="utf-8")
+    out.chmod(0o600)
+    typer.echo(f"wrote {out}; edit the fake column, then `shadowmap import-names {out}`")
+
+
+@command("import-names")
+def import_names(
+    source: Annotated[Path, typer.Argument(help="CSV written by export-names, with fake names edited")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+) -> None:
+    """Apply the fake names of a CSV; the whole mapping is validated before anything is written."""
+    from .mapping_file import MappingFile
+
+    mapping = MappingFile(config)
+    count = mapping.import_csv(source.read_text(encoding="utf-8-sig"), mapping.read()[1])
+    typer.echo(f"{count} fake name(s) changed" + ("; regenerate the workspace" if count else ""))
+
+
+@command()
+def scan(
+    paths: Annotated[list[Path], typer.Argument(help="Files or folders to check before sharing them")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+) -> None:
+    """Look for real names, real values and secrets in any files (a notebook, a report, a repository)."""
+    guard = Context.load(config).guard()
+    findings = []
+    for path in paths:
+        if path.is_dir():
+            findings += [replace(f, location=f"{path}/{f.location}") for f in guard.scan_tree(path)]
+        elif path.is_file():
+            findings += guard.scan_text(path.read_bytes().decode("utf-8", errors="replace"), str(path))
+        else:
+            raise ConfigError(f"{path} does not exist")
+    for finding in findings:
+        typer.echo(str(finding))
+    typer.echo(f"{len(findings)} finding(s)" if findings else "nothing found", err=True)
+    if findings:
+        raise typer.Exit(1)
 
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})

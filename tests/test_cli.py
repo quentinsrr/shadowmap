@@ -279,3 +279,34 @@ def test_terminal_command(monkeypatch):
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     with pytest.raises(OSError):
         doctor.in_terminal(["x"])
+
+
+def test_names_csv_round_trip(project, tmp_path):
+    import csv
+
+    out = tmp_path / "names.csv"
+    run("export-names", out)
+    assert out.stat().st_mode & 0o777 == 0o600
+    rows = list(csv.reader(out.open()))
+    assert rows[0] == ["kind", "scope", "real", "fake"]
+    assert run("import-names", out).startswith("0 fake name(s)")
+    table = next(r for r in rows if r[0] == "table" and r[2] == "tbl_clients")
+    table[3] = "buyers"
+    csv.writer(out.open("w")).writerows(rows)
+    assert run("import-names", out).startswith("1 fake name(s)")
+    assert "fake: buyers" in (project / "private" / "shadowmap.yaml").read_text()
+    table[3] = "Bad Name"
+    csv.writer(out.open("w")).writerows(rows)
+    run("import-names", out, code=2)
+    out.write_text("kind,scope,real,fake\ntable,boutique_prod,nope,x\n")
+    assert "no table" in run("import-names", out, code=2)
+
+
+def test_scan_files_before_sharing(project, tmp_path):
+    clean, leaky = tmp_path / "clean.md", tmp_path / "share"
+    clean.write_text("SELECT tier FROM shop.customers\n")
+    leaky.mkdir()
+    (leaky / "notes.ipynb").write_text('{"cells": ["SELECT * FROM boutique_prod.tbl_clients"]}')
+    assert "nothing found" in run("scan", clean)
+    out = run("scan", clean, leaky, code=1)
+    assert "real-name" in out and "notes.ipynb" in out and "tbl_clients" not in out.split("real-name")[1]

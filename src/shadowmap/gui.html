@@ -593,6 +593,21 @@ views.mapping = async () => {
   const counter = el("span", { class: "muted" });
   const save = el("button", { class: "btn primary", disabled: true, onclick: () => submit() }, "Save");
   const revert = el("button", { class: "btn", disabled: true, onclick: () => { for (const r of rows) r.value = r.fake; render(); } }, "Revert");
+  const exportCsv = el("button", { class: "btn", title: "Every name as kind,scope,real,fake: rename in a spreadsheet, then import. The file holds real names: keep it private.", onclick: async () => {
+    const r = await call("/api/mapping/csv");
+    const link = el("a", { href: URL.createObjectURL(new Blob([r.csv], { type: "text/csv" })), download: "shadowmap-names.csv" });
+    document.body.append(link); link.click(); link.remove();
+  } }, "Export CSV");
+  const csvFile = el("input", { type: "file", accept: ".csv,text/csv", hidden: true, onchange: async () => {
+    const file = csvFile.files[0]; csvFile.value = "";
+    if (!file) return;
+    try {
+      const r = await call("/api/mapping/csv", { csv: await file.text(), version });
+      toast(r.saved ? `${r.saved} fake name(s) imported. Regenerate the workspace to apply them.` : "No fake name changed.", "good");
+      go("mapping", true);
+    } catch (e) { toast(e.status === 409 ? "The mapping file was changed elsewhere. Reload the page first." : e.message, "bad"); }
+  } });
+  const importCsv = el("button", { class: "btn", title: "Apply the fake names of an edited CSV; the whole mapping is validated first", onclick: () => csvFile.click() }, "Import CSV");
   const dirty = () => rows.filter(r => r.value !== r.fake);
   const problems = () => {
     const out = new Map(), seen = new Map();
@@ -699,7 +714,7 @@ views.mapping = async () => {
     sortable("fake", "Fake name"), sortable("check", "Check"), el("th", {}, "")));
   const risky = el("input", { type: "checkbox", checked: mapRisky || undefined, onchange: () => { mapRisky = risky.checked; render(); } });
   fill(page, 
-    head("Mapping", `${rows.length} names · fake names are what the agent sees; comments in the file are kept`, counter, revert, save),
+    head("Mapping", `${rows.length} names · fake names are what the agent sees; comments in the file are kept`, counter, exportCsv, importCsv, csvFile, revert, save),
     el("div", { class: "toolbar" }, search, schemas, dbs, kinds, el("label", { class: "switch" }, risky, "Only names that may reveal the real one")),
     el("div", { class: "tablewrap" }, el("table", { class: "data" },
       thead, tbody)));

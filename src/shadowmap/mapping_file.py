@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import os
@@ -38,6 +39,7 @@ GENERIC = frozenset(
 )
 
 
+CSV_HEADER = ("kind", "scope", "real", "fake")
 STANDARD = frozenset({"_id"})  # names every database of a kind has: showing them reveals nothing
 
 
@@ -187,6 +189,41 @@ class MappingFile:
                     raise ConfigError(f"no mapping entry at {path!r}")
 
         self._edit(version, change)
+        return len(changes)
+
+    def export_csv(self) -> str:
+        """Every name as `kind,scope,real,fake`: rename in a spreadsheet, then `import_csv`."""
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(CSV_HEADER)
+        for row in self.rows()["rows"]:
+            writer.writerow([row["kind"], row["scope"], row["real"], row["fake"]])
+        return out.getvalue()
+
+    def import_csv(self, text: str, version: str) -> int:
+        """Apply the fake names of a CSV written by `export_csv`; only changed rows are written."""
+        reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+        header = next(reader, None)
+        if header is None or [h.strip().lower() for h in header[:4]] != list(CSV_HEADER):
+            raise ConfigError(f"the CSV must start with the columns {', '.join(CSV_HEADER)}")
+        rows = {(r["kind"], r["scope"], r["real"]): r for r in self.rows()["rows"]}
+        changes, seen = [], set()
+        for number, line in enumerate(reader, start=2):
+            if not any(cell.strip() for cell in line):
+                continue
+            if len(line) < 4:
+                raise ConfigError(f"line {number}: expected 4 columns")
+            kind, scope, real, fake = (cell.strip() for cell in line[:4])
+            row = rows.get((kind, scope, real))
+            if row is None:
+                raise ConfigError(f"line {number}: no {kind} with this real name in the mapping")
+            if (kind, scope, real) in seen:
+                raise ConfigError(f"line {number}: this name appears twice")
+            seen.add((kind, scope, real))
+            if fake and fake != row["fake"]:
+                changes.append({"path": row["path"], "fake": fake})
+        if changes:
+            self.rename(changes, version)
         return len(changes)
 
     # ---- settings ------------------------------------------------------------------------------

@@ -233,6 +233,10 @@ class ProjectView:
         with self.lock:
             return {"saved": self.mapping.rename(changes, version)}
 
+    def import_csv(self, text: str, version: str) -> dict[str, Any]:
+        with self.lock:
+            return {"saved": self.mapping.import_csv(text, version)}
+
     def save_settings(self, values: dict[str, Any], version: str) -> dict[str, Any]:
         with self.lock:
             self.mapping.save_settings(values, version)
@@ -325,6 +329,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             "/api/status": lambda: project().status(),
             "/api/review": lambda: project().review(),
             "/api/mapping": lambda: project().mapping.rows(),
+            "/api/mapping/csv": lambda: {"csv": project().mapping.export_csv()},
             "/api/settings": lambda: project().mapping.settings(),
             "/api/doctor": lambda: [c.to_dict() for c in doctor_checks()],
         }
@@ -340,6 +345,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             "/api/generate": lambda: project().generate(data.get("table"), int(data.get("depth", 1))),
             "/api/coverage": lambda: project().coverage(),
             "/api/mapping": lambda: project().rename(list(data.get("changes", [])), version),
+            "/api/mapping/csv": lambda: project().import_csv(str(data.get("csv", "")), version),
             "/api/settings": lambda: project().save_settings(dict(data.get("values", {})), version),
             "/api/databases/import": lambda: project().import_ddl(data),
             "/api/agent/start": lambda: project().start_agent(),
