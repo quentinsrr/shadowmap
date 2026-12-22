@@ -142,7 +142,8 @@ most pipelines keep them in (Python drivers, Airflow, dbt-style repositories):
 `*.json` files matched by `queries` are MongoDB queries. They are translated on their structure, with the shape of
 the document followed from stage to stage: `$match`, `$project`, `$addFields`/`$set`, `$unset`, `$group`, `$sort`,
 `$limit`, `$skip`, `$sample`, `$unwind`, `$lookup` (with `let`/`pipeline`), `$count`, `$sortByCount`,
-`$replaceRoot`/`$replaceWith`, `$facet`, `$out`, `$merge`, query operators and most expression operators.
+`$replaceRoot`/`$replaceWith`, `$facet`, `$bucket`, `$bucketAuto`, `$graphLookup`, `$setWindowFields`,
+`$out`, `$merge`, query operators and most expression operators.
 Values compared to fields are pseudonymised like SQL literals. An unknown field, operator or stage is refused;
 `$where`, `$function` and JavaScript never pass.
 

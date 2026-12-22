@@ -226,3 +226,30 @@ def test_workspace_review_and_apply(project, tmp_path):  # noqa: F811
     assert '"$limit": 30' in out and '"stage": "escalated"' in out
     run("review", "-w", ws, "--apply", "--yes")
     assert '"$limit": 30' in (private / "mongo" / "escalations.json").read_text()
+
+
+def test_buckets_graph_and_windows_round_trip():
+    query = {
+        "collection": "tickets",
+        "aggregate": [
+            {"$graphLookup": {"from": "tickets", "startWith": "$client_ref", "connectFromField": "client_ref",
+                              "connectToField": "client_ref", "as": "chain", "maxDepth": 2, "depthField": "hops",
+                              "restrictSearchWithMatch": {"stage": "closed"}}},
+            {"$setWindowFields": {"partitionBy": "$site.region", "sortBy": {"opened_at": 1},
+                                  "output": {"running": {"$sum": "$cost", "window": {"documents": ["unbounded", "current"]}},
+                                             "position": {"$rank": {}},
+                                             "previous": {"$shift": {"output": "$cost", "by": -1, "default": 0}}}}},
+            {"$bucket": {"groupBy": "$cost", "boundaries": [0, 100, 1000], "default": "other",
+                         "output": {"total": {"$sum": "$cost"}}}},
+        ],
+    }  # fmt: skip
+    r = mongo()
+    fake = r.forward(json.dumps(query))
+    for real in ("chain", "hops", "running", "region", '"other"', "1000"):
+        assert real not in fake
+    assert json.loads(r.reverse(fake)) == query
+    auto = {
+        "collection": "tickets",
+        "aggregate": [{"$bucketAuto": {"groupBy": "$cost", "buckets": 4, "granularity": "R5"}}],
+    }
+    assert json.loads(r.reverse(r.forward(json.dumps(auto)))) == auto

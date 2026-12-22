@@ -60,6 +60,31 @@ ACCUMULATORS = {
     "$sum", "$avg", "$min", "$max", "$first", "$last", "$push", "$addToSet", "$count", "$stdDevPop",
     "$stdDevSamp", "$mergeObjects",
 }  # fmt: skip
+GRANULARITIES = {
+    "R5",
+    "R10",
+    "R20",
+    "R40",
+    "R80",
+    "1-2-5",
+    "E6",
+    "E12",
+    "E24",
+    "E48",
+    "E96",
+    "E192",
+    "POWERSOF2",
+}
+WINDOW_OPERATORS = {
+    "$rank", "$denseRank", "$documentNumber", "$shift", "$derivative", "$integral", "$expMovingAvg",
+    "$covariancePop", "$covarianceSamp", "$locf", "$linearFill",
+}  # fmt: skip
+NAMED_ARGS = frozenset(
+    """input date startDate endDate dateString if then else case to onError onNull amount binSize find
+    replacement n sortBy year month day hour minute second millisecond iso8601 isoWeekYear isoWeek
+    isoDayOfWeek initialValue in cond by limit default output N alpha inputs useLongestLength defaults
+    field""".split()
+)
 SHAPED = {"$first", "$last", "$min", "$max", "$push", "$addToSet", "$arrayElemAt", "$ifNull", "$literal"}
 
 
@@ -385,11 +410,7 @@ class _Walk:
                 out[k] = v
             elif k in TECHNICAL and isinstance(v, str) and not v.startswith("$"):
                 out[k] = self.names.technical(v, TECHNICAL[k])
-            elif k in ("input", "date", "startDate", "endDate", "dateString", "if", "then", "else", "case",
-                       "to", "onError", "onNull", "amount", "binSize", "find", "replacement", "n",
-                       "sortBy", "year", "month", "day", "hour", "minute", "second", "millisecond", "iso8601",
-                       "isoWeekYear", "isoWeek", "isoDayOfWeek", "initialValue", "in", "cond", "by", "limit",
-                       "default", "inputs", "useLongestLength", "defaults", "field"):  # fmt: skip
+            elif k in NAMED_ARGS:
                 out[k] = self.expr(shape, v)
             else:
                 raise UnsupportedSQLError(
@@ -665,6 +686,146 @@ class _Walk:
         result = {k: v.copy() for k, v in shape.items()}
         out["as"] = self.define(result, arg["as"], Node("", foreign))
         return {k: out[k] for k in arg}, result
+
+    def _accumulators(self, shape: Shape, arg: Any, result: Shape) -> dict:
+        if not isinstance(arg, dict):
+            raise UnsupportedSQLError("output needs accumulators")
+        out = {}
+        for k, v in arg.items():
+            if not (isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ACCUMULATORS):
+                raise UnsupportedSQLError("each output field needs one accumulator")
+            node = Node("", self.shape_of(shape, v))
+            out[self.define(result, k, node)] = self.expr(shape, v)
+        return out
+
+    def _group_value(self, shape: Shape, e: Any) -> Node | None:
+        if isinstance(e, str) and e.startswith("$") and not e.startswith("$$"):
+            return self.path(shape, e[1:])[1]
+        return None
+
+    def stage_bucket(self, shape: Shape, arg: Any) -> tuple[Any, Shape]:
+        if not isinstance(arg, dict) or not {"groupBy", "boundaries"} <= set(arg):
+            raise UnsupportedSQLError("$bucket needs groupBy and boundaries")
+        if not set(arg) <= {"groupBy", "boundaries", "default", "output"} or not isinstance(
+            arg["boundaries"], list
+        ):
+            self._bad("$bucket")
+        node = self._group_value(shape, arg["groupBy"])
+        result: Shape = {"_id": Node("_id")}
+        out: dict = {}
+        for k, v in arg.items():
+            if k == "groupBy":
+                out[k] = self.expr(shape, v)
+            elif k in ("boundaries", "default"):
+                out[k] = self.value(v, node)
+            else:
+                out[k] = self._accumulators(shape, v, result)
+        if "output" not in arg:
+            result["count"] = Node("count")
+        return out, result
+
+    def stage_bucketAuto(self, shape: Shape, arg: Any) -> tuple[Any, Shape]:  # noqa: N802
+        if not isinstance(arg, dict) or not {"groupBy", "buckets"} <= set(arg):
+            raise UnsupportedSQLError("$bucketAuto needs groupBy and buckets")
+        result: Shape = {"_id": Node("_id", {"min": Node("min"), "max": Node("max")})}
+        out: dict = {}
+        for k, v in arg.items():
+            if k == "groupBy":
+                out[k] = self.expr(shape, v)
+            elif k == "buckets":
+                out[k] = self._limit(v)
+            elif k == "granularity" and v in GRANULARITIES:
+                out[k] = v
+            elif k == "output":
+                out[k] = self._accumulators(shape, v, result)
+            else:
+                self._bad("$bucketAuto")
+        if "output" not in arg:
+            result["count"] = Node("count")
+        return out, result
+
+    def stage_graphLookup(self, shape: Shape, arg: Any) -> tuple[Any, Shape]:  # noqa: N802
+        need = {"from", "startWith", "connectFromField", "connectToField", "as"}
+        if not isinstance(arg, dict) or not need <= set(arg) or not isinstance(arg["as"], str):
+            raise UnsupportedSQLError("$graphLookup needs " + ", ".join(sorted(need)))
+        _, coll_out, foreign, _ = self.collection(arg["from"])
+        out: dict = {}
+        for k, v in arg.items():
+            if k == "from":
+                out[k] = coll_out
+            elif k == "startWith":
+                out[k] = self.expr(shape, v)
+            elif k in ("connectFromField", "connectToField"):
+                out[k] = self.path(foreign, v)[0] if isinstance(v, str) else self._bad("$graphLookup")
+            elif k == "maxDepth":
+                out[k] = self._limit(v)
+            elif k == "restrictSearchWithMatch":
+                out[k] = self.filter(foreign, v)
+            elif k not in ("as", "depthField"):
+                self._bad("$graphLookup")
+        if "depthField" in arg:
+            if not isinstance(arg["depthField"], str):
+                self._bad("$graphLookup")
+            out["depthField"] = self.define(foreign, arg["depthField"], Node(""))
+        result = {k: v.copy() for k, v in shape.items()}
+        out["as"] = self.define(result, arg["as"], Node("", foreign))
+        return {k: out[k] for k in arg}, result
+
+    def _window(self, arg: Any) -> dict:
+        if not isinstance(arg, dict) or not set(arg) <= {"documents", "range", "unit"}:
+            raise UnsupportedSQLError("a window has documents, range or unit")
+        out = {}
+        for k, v in arg.items():
+            if k == "unit":
+                out[k] = self.names.technical(v, "unit") if isinstance(v, str) else self._bad("window")
+            elif (
+                isinstance(v, list)
+                and len(v) == 2
+                and all(b in ("unbounded", "current") or _is_number(b) for b in v)
+            ):
+                out[k] = v
+            else:
+                raise UnsupportedSQLError("window bounds are numbers, unbounded or current")
+        return out
+
+    def stage_setWindowFields(self, shape: Shape, arg: Any) -> tuple[Any, Shape]:  # noqa: N802
+        if not isinstance(arg, dict) or "output" not in arg or not isinstance(arg["output"], dict):
+            raise UnsupportedSQLError("$setWindowFields needs output")
+        result = {k: v.copy() for k, v in shape.items()}
+        out: dict = {}
+        for k, v in arg.items():
+            if k == "partitionBy":
+                out[k] = self.expr(shape, v)
+            elif k == "sortBy":
+                out[k] = self.sort(shape, v)
+            elif k == "output":
+                fields = {}
+                for name, spec in v.items():
+                    ops = [o for o in spec if o != "window"] if isinstance(spec, dict) else []
+                    if len(ops) != 1 or (ops[0] not in ACCUMULATORS and ops[0] not in WINDOW_OPERATORS):
+                        raise UnsupportedSQLError("each window field needs one window operator")
+                    op = ops[0]
+                    value: dict = {}
+                    for key, x in spec.items():
+                        if key == "window":
+                            value[key] = self._window(x)
+                        elif op in ("$rank", "$denseRank", "$documentNumber", "$locf", "$linearFill"):
+                            value[key] = {} if x == {} else self.expr(shape, x)
+                        else:
+                            value[key] = (
+                                self.operator(shape, op, x)
+                                if op in ACCUMULATORS
+                                else self._named(
+                                    shape, x, {"input", "output", "by", "default", "unit", "N", "alpha"}
+                                )
+                                if isinstance(x, dict)
+                                else self.expr(shape, x)
+                            )
+                    fields[self.define(result, name, Node(""))] = value
+                out[k] = fields
+            else:
+                self._bad("$setWindowFields")
+        return out, result
 
     def stage_replaceRoot(self, shape: Shape, arg: Any) -> tuple[Any, Shape]:  # noqa: N802
         if not isinstance(arg, dict) or set(arg) != {"newRoot"}:
