@@ -227,7 +227,7 @@ def test_several_dialects_in_one_project(project):
     ws = project / "ws"
     run("generate", "-o", ws)
     assert "4/4" in run("coverage")
-    fake = next(p for p in (ws / "sql").iterdir() if "LIMIT" in p.read_text())
+    fake = next(p for p in (ws / "sql").iterdir() if "LIMIT 5" in p.read_text())
     fake.write_text(fake.read_text().replace("LIMIT 5", "LIMIT 7"))
     # a new file that only reads the Oracle schema goes back in Oracle
     (ws / "sql" / "periods.sql").write_text(
