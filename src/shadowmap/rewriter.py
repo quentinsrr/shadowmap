@@ -161,6 +161,8 @@ class Rewriter:
         self._check_functions(fake, "fake")
         store = self._scratch()
         real, _ = self._step(self.parse(fake, "fake")[0], "reverse", store)
+        # The way back must be writable too, or the agent's unchanged file could not be reversed.
+        self._check_functions(real, "real")
         if reshaped:
             # Added qualifiers and aliases come back too: check stability instead of equality.
             again, _ = self._step(self.parse(real, "real")[0], "forward", store)

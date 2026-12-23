@@ -9,6 +9,8 @@
 - Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed
+- Forward translation also checks that the way back is writable in the real dialect: an Oracle query with
+  `->>` was accepted, then its unchanged workspace file could not be reversed.
 - `AGENTS.md` tells the agent to read JSON keys with `JSON_VALUE` when a JSON column lives in Oracle: `->>`
   written by the agent was refused there.
 - 0.6.0 listed `JSON_QUERY` as translated: it is refused, the mock database has no equivalent that returns

@@ -93,6 +93,8 @@ def test_injected_real_names_never_pass(raw, dialect):
             continue
         passed += 1
         assert not guard.scan_text(fake), f"seed {seed}: {sql!r} -> {fake!r}"
+        # What forward accepts, reverse must accept too: the agent's unchanged file must go back.
+        rewriter.reverse(fake)
     # The fuzz is useless if everything is refused: many injections are legitimate local names.
     assert passed > SEEDS // 5
 
@@ -138,10 +140,12 @@ def test_injected_real_names_never_pass_mongo():
     for seed in range(SEEDS):
         word = _spell(rng, rng.choice(words))
         text = json.dumps(rng.choice(MONGO)).replace("{x}", word)
+        rewriter = Rewriter(config).using("mongodb")
         try:
-            fake = Rewriter(config).using("mongodb").forward(text)
+            fake = rewriter.forward(text)
         except ShadowmapError:
             continue
         passed += 1
         assert not guard.scan_text(fake), f"seed {seed}: {text!r} -> {fake!r}"
+        rewriter.reverse(fake)
     assert passed > SEEDS // 5
