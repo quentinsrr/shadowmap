@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+from functools import lru_cache
 from collections import defaultdict
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -135,14 +136,20 @@ class Column(Strict):
 
     @property
     def family(self) -> str:
-        try:
-            name = exp.DataType.build(self.type, dialect="duckdb").this.value
-        except (SqlglotError, AttributeError) as e:
-            raise ValueError(f"unknown type {self.type!r}") from e
-        for family, names in TYPE_FAMILIES.items():
-            if name in names:
-                return family
-        raise ValueError(f"unsupported type {self.type!r}")
+        return _type_family(self.type)
+
+
+@lru_cache(maxsize=4096)
+def _type_family(type_: str) -> str:
+    """Parsing a type costs ~50 us: cached, since data generation asks once per generated value."""
+    try:
+        name = exp.DataType.build(type_, dialect="duckdb").this.value
+    except (SqlglotError, AttributeError) as e:
+        raise ValueError(f"unknown type {type_!r}") from e
+    for family, names in TYPE_FAMILIES.items():
+        if name in names:
+            return family
+    raise ValueError(f"unsupported type {type_!r}")
 
 
 class Table(Strict):
