@@ -38,6 +38,20 @@ String constants outside `allowed` are masked on the way: compare them, do not r
 """
 
 
+ORACLE_JSON = """
+Some JSON columns live in an Oracle database: read their keys with `JSON_VALUE(col, '$.a.b')` there, not
+with `->>`, which Oracle lacks.
+"""
+
+
+def guide(config: ShadowConfig) -> str:
+    oracle = any(
+        (schema.dialect or config.real_dialect) == "oracle" and any(c.keys for c in table.columns)
+        for schema, table in config.tables.values()
+    )
+    return GUIDE + (ORACLE_JSON if oracle else "")
+
+
 def manifest(config: ShadowConfig) -> dict:
     tables = []
     for schema, table in config.tables.values():
@@ -105,7 +119,7 @@ def build_workspace(
         (stage / ".env").write_text(render_env(mock_env(config)), encoding="utf-8")
         (stage / "schema.sql").write_text(schema_ddl(sql_part(config)), encoding="utf-8")
         (stage / MANIFEST).write_text(json.dumps(manifest(config), indent=2) + "\n", encoding="utf-8")
-        (stage / "AGENTS.md").write_text(GUIDE, encoding="utf-8")
+        (stage / "AGENTS.md").write_text(guide(config), encoding="utf-8")
         (stage / "sql").mkdir()
         for stem, sql in (queries or {}).items():
             translator = rewriter.using((dialects or {}).get(stem))

@@ -9,6 +9,8 @@
 - Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed
+- `AGENTS.md` tells the agent to read JSON keys with `JSON_VALUE` when a JSON column lives in Oracle: `->>`
+  written by the agent was refused there.
 - 0.6.0 listed `JSON_QUERY` as translated: it is refused, the mock database has no equivalent that returns
   the same values. `JSON_VALUE` is checked on Oracle 23ai (same rows after the round trip).
 - PostgreSQL: a JSON path of several keys (`json_extract_path_text(col, 'a', 'b')`) was refused; it no longer
