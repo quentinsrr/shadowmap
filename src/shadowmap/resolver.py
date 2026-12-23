@@ -5,6 +5,7 @@ It fails closed: an identifier that no rule handled raises instead of passing th
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -780,7 +781,9 @@ class Resolver:
                 if source:
                     out = source.columns.get(low)
                     if out is None:
-                        raise UnknownIdentifierError(f"column {qualifier.name}.{name} is not declared")
+                        raise UnknownIdentifierError(
+                            f"column {qualifier.name}.{name} is not declared" + _hint(low, source.columns)
+                        )
                     if any(
                         s.label.lower() == source.label.lower() for i in inner for s in i.sources.values()
                     ):
@@ -814,7 +817,14 @@ class Resolver:
             current = current.outer
         if qualifier:
             raise UnknownIdentifierError(f"source {qualifier.name!r} is unknown in this scope")
-        raise UnknownIdentifierError(f"column {name!r} is not declared in any source of this scope")
+        seen: list[str] = []
+        current = scope
+        while current:
+            seen += [c for s in current.sources.values() for c in s.columns]
+            current = current.outer
+        raise UnknownIdentifierError(
+            f"column {name!r} is not declared in any source of this scope" + _hint(low, seen)
+        )
 
     def _use(self, node: exp.Column, out: Out) -> Out:
         if out.ambiguous:
@@ -825,3 +835,12 @@ class Resolver:
             )
         self._rename(node.this, out.dst)
         return out
+
+
+def _hint(name: str, candidates) -> str:
+    """A close name of the same side, if any: the caller's own vocabulary, never the other side's."""
+    names = sorted({c for c in candidates if not c.startswith("<")})
+    close = [c for c in names if name in c.split("_")] or difflib.get_close_matches(
+        name, names, n=1, cutoff=0.6
+    )
+    return f"; did you mean {close[0]!r}?" if close else ""

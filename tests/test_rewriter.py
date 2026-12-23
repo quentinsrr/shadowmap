@@ -1,4 +1,5 @@
 import pytest
+from conftest import EXAMPLE
 from sqlglot import exp
 
 from shadowmap.config import ShadowConfig
@@ -248,3 +249,15 @@ def test_pseudonyms_survive_through_the_store(config, tmp_path):
     assert "adresse_privee" in Rewriter(config, PseudonymStore.load(tmp_path / "s.json")).reverse(fake)
     with pytest.raises(UnknownIdentifierError, match="store"):
         Rewriter(config).reverse(fake)
+
+
+def test_an_unknown_column_suggests_a_close_name_of_the_same_side():
+    from shadowmap.config import load_config
+    from shadowmap.errors import UnknownIdentifierError
+
+    rewriter = Rewriter(load_config(EXAMPLE / "shadowmap.yaml"))
+    with pytest.raises(UnknownIdentifierError, match="did you mean 'courriel'"):
+        rewriter.forward("SELECT courriell FROM boutique_prod.tbl_clients")
+    with pytest.raises(UnknownIdentifierError, match="did you mean 'email'") as err:
+        rewriter.reverse("SELECT c.emial FROM shop.customers c")
+    assert "courriel" not in str(err.value)
