@@ -17,7 +17,7 @@ from . import dbt
 from .config import DBT_YAML, MONGODB, ShadowConfig
 from .dialects import builtins, canonical, sqlglot_name
 from .env_guard import LeakGuard
-from .errors import UnsupportedSQLError
+from .errors import ShadowmapError, UnsupportedSQLError
 from .pseudonyms import Direction, Names, PseudonymStore
 from .resolver import Resolver, Statement
 
@@ -178,8 +178,12 @@ class Rewriter:
         self._check_functions(real, "real")
         store = self._scratch()
         # The agent's own aliases get pseudonyms here, so stability is checked on the real side.
-        fake, _ = self._step(self.parse(real, "real")[0], "forward", store)
-        again, _ = self._step(self.parse(fake, "fake")[0], "reverse", store)
+        try:
+            fake, _ = self._step(self.parse(real, "real")[0], "forward", store)
+            again, _ = self._step(self.parse(fake, "fake")[0], "reverse", store)
+        except ShadowmapError:
+            # Its message would quote real names to the agent: only the outcome is told.
+            raise UnsupportedSQLError(f"{tree.key.upper()} does not survive the round trip") from None
         if not self._same(again, self.parse(real, "real")[0], "real"):
             raise UnsupportedSQLError(f"{tree.key.upper()} does not survive the round trip")
         return self._step(tree, "reverse", self.store, comments=True)[0]
