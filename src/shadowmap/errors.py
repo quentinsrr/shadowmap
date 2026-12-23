@@ -39,3 +39,12 @@ class SynthesisError(ShadowmapError):
 
 class ReplayError(ShadowmapError):
     """A replay request was refused."""
+
+
+def describe(e: Exception) -> str:
+    """An OS error in plain words: `path: no such file`, not `[Errno 2] ...`."""
+    if isinstance(e, OSError) and e.filename is not None and e.strerror:
+        reason = {FileNotFoundError: "no such file", IsADirectoryError: "is a folder, not a file",
+                  PermissionError: "permission denied"}.get(type(e), e.strerror.lower())  # fmt: skip
+        return f"{e.filename}: {reason}"
+    return str(e)

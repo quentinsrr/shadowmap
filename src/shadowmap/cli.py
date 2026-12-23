@@ -24,7 +24,7 @@ import typer
 from .contracts import Report, check_mongo, check_properties, check_query, check_tables
 from .ddl_import import draft_mapping
 from .env_guard import LeakGuard, wrapped_env
-from .errors import ConfigError, ShadowmapError
+from .errors import ConfigError, ShadowmapError, describe
 from .lineage import Lineage
 from .mcp_server import McpServer
 from .project import REFUSAL, Context, agent_session, database, guard_warnings, query_sources_dialect
@@ -99,7 +99,7 @@ def command(
             try:
                 fn(*a, **k)
             except (ShadowmapError, OSError, duckdb.Error) as e:
-                typer.echo(f"error: {_describe(e)}", err=True)
+                typer.echo(f"error: {describe(e)}", err=True)
                 raise typer.Exit(2) from e
 
         app.command(*args, **kwargs)(run)
@@ -112,15 +112,6 @@ def _warn(guard: LeakGuard) -> None:
     # Printing names is fine here: these commands run on the real side, in the user's terminal.
     for line in guard_warnings(guard):
         typer.echo(f"warning: {line}", err=True)
-
-
-def _describe(e: Exception) -> str:
-    """An OS error in plain words: `path: no such file`, not `[Errno 2] ...`."""
-    if isinstance(e, OSError) and e.filename is not None and e.strerror:
-        reason = {FileNotFoundError: "no such file", IsADirectoryError: "is a folder, not a file",
-                  PermissionError: "permission denied"}.get(type(e), e.strerror.lower())  # fmt: skip
-        return f"{e.filename}: {reason}"
-    return str(e)
 
 
 def _read(source: str) -> str:
