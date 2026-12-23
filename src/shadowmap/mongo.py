@@ -169,7 +169,12 @@ class _Walk:
                     found.append((t_out, (s_key, s_out), t, s))
         if len(found) != 1:
             what = "is unknown" if not found else "exists in several databases, set `db`"
-            raise UnknownIdentifierError(f"a collection {what}" + (f": {name!r}" if not self.forward else ""))
+            if self.forward:
+                raise UnknownIdentifierError(f"a collection {what}")
+            names = [t.fake for s in self.config.schemas if s.dialect == MONGODB for t in s.tables]
+            close = difflib.get_close_matches(name, names, n=1, cutoff=0.6) if not found else []
+            hint = f"; did you mean {close[0]!r}?" if close else ""
+            raise UnknownIdentifierError(f"a collection {what}: {name!r}{hint}")
         out, schema, table, s = found[0]
         self.last = (s.real.lower(), table.real.lower())
         self.statement.reads.add(self.last)

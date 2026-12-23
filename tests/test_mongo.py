@@ -488,3 +488,6 @@ def test_an_unknown_field_suggests_a_close_fake_name_to_the_agent():
     with pytest.raises(UnknownIdentifierError, match=f"did you mean '{field.fake}'") as err:
         Rewriter(config).using("mongodb").reverse(query)
     assert field.real not in str(err.value)
+    with pytest.raises(UnknownIdentifierError, match=f"did you mean '{table.fake}'") as err:
+        Rewriter(config).using("mongodb").reverse(json.dumps({"collection": table.fake + "x", "find": {}}))
+    assert table.real not in str(err.value)
