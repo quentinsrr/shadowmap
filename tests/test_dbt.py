@@ -274,3 +274,11 @@ def test_an_unknown_ref_suggests_a_close_fake_model():
     with pytest.raises(UnknownIdentifierError, match=f"did you mean '{fake}'") as err:
         r.reverse("select 1 from {{ ref('" + fake[:-1] + "') }}")
     assert "stg_clients" not in str(err.value)
+
+
+def test_an_error_in_a_referenced_real_model_names_nothing():
+    r = rewriter({"stg_clients": "select id_client from {{ ref('stg_clientz_secret') }}"})
+    fake = r.file_name("stg_clients")
+    with pytest.raises(UnsupportedSQLError) as err:
+        r.reverse("select id from {{ ref('" + fake + "') }}")
+    assert "secret" not in str(err.value) and "stg_" not in str(err.value)
