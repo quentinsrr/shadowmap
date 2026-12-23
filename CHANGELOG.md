@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Page and CSV: JSON keys are rows that can be renamed; renaming a parent key renames its nested keys.
+
+### Fixed
+- Page: renaming sibling MongoDB fields or JSON keys in one save no longer puts back the old parent name.
+- Page: Suggest gave `undefined01` for JSON keys and a flat name for nested ones; it now keeps the parent path.
+
 ## 0.6.0
 
 ### Added
