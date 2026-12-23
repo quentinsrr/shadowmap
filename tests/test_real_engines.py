@@ -5,6 +5,7 @@ Skipped by default. Run with Docker available:
 Each test starts its own container and removes it; nothing else on the machine is touched.
 """
 
+import datetime
 import json
 import os
 import random
@@ -15,6 +16,7 @@ import uuid
 
 import duckdb
 import pytest
+import sqlglot
 from conftest import EXAMPLE
 from test_fuzz import Generator
 from test_fuzz_mongo import Generator as MongoGenerator
@@ -32,13 +34,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _container(image: str, ready: list[str], *env: str):
+def _container(image: str, ready: list[str], *env: str, wait: int = 120):
     name = f"shadowmap-test-{uuid.uuid4().hex[:8]}"
     args = [a for e in env for a in ("-e", e)]
     subprocess.run(
         ["docker", "run", "-d", "--rm", "--name", name, *args, image], check=True, capture_output=True
     )
-    for _ in range(120):
+    for _ in range(wait):
         if subprocess.run(["docker", "exec", name, *ready], capture_output=True).returncode == 0:
             return name
         time.sleep(1)
@@ -67,6 +69,19 @@ def mongo():
     subprocess.run(["docker", "stop", name], capture_output=True)
 
 
+@pytest.fixture
+def oracle():
+    name = _container(
+        "gvenzl/oracle-free:23.26.3-slim-faststart", ["healthcheck.sh"], "ORACLE_PASSWORD=x", wait=600
+    )
+    header = (
+        "set heading off feedback off pagesize 0 linesize 4000 numwidth 30\n"
+        "alter session set nls_date_format='YYYY-MM-DD';\nwhenever sqlerror exit 1\n"
+    )
+    yield lambda sql: _exec(name, ["sqlplus", "-s", "system/x@FREEPDB1"], header + sql + "\nexit\n")
+    subprocess.run(["docker", "stop", name], capture_output=True)
+
+
 def _real_tables(config):
     """The mock data under real names: (schema, table, columns, rows)."""
     con = duckdb.connect()
@@ -84,6 +99,10 @@ def _real_tables(config):
 def _literal(value) -> str:
     if value is None:
         return "NULL"
+    if isinstance(value, datetime.datetime):
+        return f"TIMESTAMP '{value:%Y-%m-%d %H:%M:%S}'"
+    if isinstance(value, datetime.date):
+        return f"DATE '{value:%Y-%m-%d}'"
     if isinstance(value, (int, float)):
         return str(value)
     return "'" + str(value).replace("'", "''") + "'"
@@ -111,6 +130,43 @@ def test_postgres_round_trip_keeps_rows(postgres):
         assert sorted(before[1].splitlines()) == sorted(after[1].splitlines()), (sql, back)
         checked += 1
     assert checked > QUERIES * 0.95
+
+
+ORACLE_TYPES = {"INTEGER": "NUMBER", "BIGINT": "NUMBER", "VARCHAR": "VARCHAR2(4000)", "DATE": "DATE"}
+
+
+def test_oracle_round_trip_keeps_rows(oracle):
+    base = load_config(EXAMPLE / "shadowmap.yaml").model_copy(update={"mask_numbers": False})
+    config = base.model_copy(update={"real_dialect": "oracle"})
+    setup, users = [], set()
+    for schema, table, columns, rows in _real_tables(base):
+        if schema not in users:
+            users.add(schema)
+            setup.append(f"CREATE USER {schema} IDENTIFIED BY x QUOTA UNLIMITED ON users;")
+        types = ", ".join(
+            f"{n} {ORACLE_TYPES.get(t, t if t == 'TIMESTAMP' else 'NUMBER')}" for n, t in columns
+        )
+        setup.append(f"CREATE TABLE {schema}.{table} ({types});")
+        setup += [f"INSERT INTO {schema}.{table} VALUES ({', '.join(map(_literal, r))});" for r in rows]
+    code, out = oracle("\n".join(setup) + "\nCOMMIT;")
+    assert code == 0, out[-500:]
+    checked = invalid = 0
+    for seed in range(QUERIES):
+        sql = sqlglot.transpile(Generator(seed).query(), read="postgres", write="oracle")[0]
+        rewriter = Rewriter(config)
+        try:
+            back = rewriter.reverse(rewriter.forward(sql))
+        except ShadowmapError:
+            continue
+        before = oracle(sql + ";")
+        if before[0]:  # sqlglot wrote something Oracle rejects: not shadowmap's doing
+            invalid += 1
+            continue
+        after = oracle(back.rstrip().rstrip(";") + ";")
+        assert after[0] == 0, (sql, back, after[1][-300:])
+        assert sorted(before[1].splitlines()) == sorted(after[1].splitlines()), (sql, back)
+        checked += 1
+    assert checked > QUERIES * 0.9, (checked, invalid)
 
 
 def _mongo_js(db: str, query: dict) -> str:
