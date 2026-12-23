@@ -147,7 +147,7 @@ def init(
         raise ConfigError(f"{path} already exists")
     if from_ddl is None:
         _write(TEMPLATE.format(seed=secrets.randbits(63)), path)
-        typer.echo(f"created {path}")
+        typer.echo(f"created {path}: an example to replace with your tables, or draft one with `--from-ddl`")
         return
     draft = draft_mapping(from_ddl.read_text(encoding="utf-8"), dialect, default_schema)
     _write(draft.to_yaml(), path)
