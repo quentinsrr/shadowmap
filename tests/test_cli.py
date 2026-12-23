@@ -351,3 +351,7 @@ def test_slice_suggests_a_close_name_of_the_same_side_only(project):
     assert "did you mean 'shop.customers'" in run("slice", "--table", "shop.customer", code=2)
     # A real name given as a fake one gets no hint: the answer would confirm it.
     assert "did you mean" not in run("slice", "--table", "boutique_prod.tbl_clients", code=2)
+
+
+def test_a_missing_file_is_said_in_plain_words(project):
+    assert "nope.csv: no such file" in run("import-names", "nope.csv", code=2)
