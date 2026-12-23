@@ -264,7 +264,9 @@ rewriter still translates such names.
 
 ## Limits of this version
 
-- **Templating**: Jinja/dbt is refused. Render the models first.
+- **Templating**: dbt models are translated when they use `ref`, `source`, `config`, `this` and one
+  `{% if is_incremental() %}` filter (see [dbt models](#dbt-models)). Other Jinja (macros, loops, variables) is
+  refused: render those models first.
 - **DDL**: only `CREATE TABLE/VIEW ... AS SELECT` towards a declared table. `ALTER`, `DROP` and column
   definitions are refused.
 - **SQL constructs refused**: `PIVOT`, `MATCH_RECOGNIZE`, `NATURAL JOIN`, `EXCLUDED` in `ON CONFLICT`, JSON paths,
@@ -287,7 +289,10 @@ rewriter still translates such names.
 - **Masked values change mock results**: `WHERE montant > 1000` runs on the mock as `> 683215407`, so rows and
   contracts measured on the mock no longer reflect the filter. The real query comes back exact. Set
   `mask_numbers: false`, or list harmless values in `safe_literals`, when numbers are not sensitive.
-- **Files**: only `.sql` files are rewritten, not SQL embedded in Python or YAML.
+- **Files**: `.sql` queries and dbt models, `.json` MongoDB queries and `.yml` dbt property files are rewritten;
+  queries embedded in Python or other code are not.
+- **Scale**: measured on a fictional mapping of 1,000 tables and 30,000 columns: validation 1 s, a query
+  translation 5 ms, a 600 KB leak scan 0.1 s. Building a mock database of 300 tables takes about 4 s.
 - **Synthetic data**: simple independent distributions, no correlation between columns, no foreign key cycles
   between tables, rows held in memory.
 - **DDL import**: repairs incomplete dumps instead of failing (a referenced column becomes unique, a foreign key
