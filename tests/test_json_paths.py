@@ -143,3 +143,30 @@ def test_json_keys_are_rows_of_the_page(raw, tmp_path):
     assert (
         yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]["keys"]["canal"] == "via"
     )
+
+
+@pytest.mark.parametrize("parent_first", [True, False])
+def test_renaming_parent_and_child_together(raw, tmp_path, parent_first):
+    import yaml
+
+    from shadowmap.mapping_file import MappingFile
+
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {
+            "real": "profil",
+            "fake": "profile",
+            "type": "JSON",
+            "keys": {"adresse": "address", "adresse.ville": "address.city"},
+        }
+    )
+    path = tmp_path / "shadowmap.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    mapping = MappingFile(path)
+    keys = {r["real"]: r for r in mapping.rows()["rows"] if r["kind"] == "json key"}
+    changes = [
+        {"path": keys["adresse"]["path"], "fake": "k01"},
+        {"path": keys["adresse.ville"]["path"], "fake": "address.k01"},
+    ]
+    mapping.rename(changes if parent_first else changes[::-1], mapping.read()[1])
+    saved = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]["keys"]
+    assert saved == {"adresse": "k01", "adresse.ville": "k01.k01"}

@@ -186,6 +186,9 @@ class MappingFile:
                     if not isinstance(node, dict) or path[-1] not in node:
                         raise ConfigError(f"no mapping entry at {path!r}")
                     old = str(node[path[-1]])
+                    if path[0] != "functions" and "." in old:
+                        # A nested key keeps its parent's fake path, whatever the order of the changes.
+                        fake = old.rsplit(".", 1)[0] + "." + fake.rsplit(".", 1)[-1]
                     if path[0] != "functions":
                         # Nested keys share their parent's fake name: renaming the parent renames them.
                         for key, value in list(node.items()):

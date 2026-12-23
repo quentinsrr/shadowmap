@@ -631,9 +631,12 @@ views.mapping = async () => {
     return [];
   };
   const suggest = r => {
-    const prefix = { schema: "s", table: "t", column: "c", env: "VAR_", function: "fn_" }[r.kind];
+    const prefix = { schema: "s", table: "t", column: "c", "json key": "k", env: "VAR_", function: "fn_" }[r.kind];
     const used = new Set(rows.filter(o => o.kind === r.kind && o.scope === r.scope).map(o => o.value.toLowerCase()));
-    for (let n = 1; ; n++) { const name = prefix + String(n).padStart(2, "0"); if (!used.has(name.toLowerCase())) return name; }
+    // A nested name keeps its parent's current fake path: only its last part is new.
+    const depth = r.real.split(".").length, parent = r.value.trim().split(".").slice(0, depth - 1);
+    const head = depth > 1 && parent.length === depth - 1 ? parent.join(".") + "." : "";
+    for (let n = 1; ; n++) { const name = head + prefix + String(n).padStart(2, "0"); if (!used.has(name.toLowerCase())) return name; }
   };
   const update = () => {
     const d = dirty().length, bad = problems();
