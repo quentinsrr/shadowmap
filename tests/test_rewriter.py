@@ -273,3 +273,21 @@ def test_an_unknown_function_suggests_a_close_one():
     rewriter = Rewriter(load_config(EXAMPLE / "shadowmap.yaml"))
     with pytest.raises(UnknownIdentifierError, match="did you mean 'length'"):
         rewriter.reverse("SELECT lenght(email) FROM shop.customers")
+
+
+def test_a_failure_inside_the_round_trip_check_names_nothing(monkeypatch):
+    from shadowmap.config import load_config
+    from shadowmap.errors import UnknownIdentifierError, UnsupportedSQLError
+
+    rewriter = Rewriter(load_config(EXAMPLE / "shadowmap.yaml"))
+    step = rewriter._step
+
+    def failing(tree, direction, store, **kwargs):
+        if direction == "forward":  # the real side of the agent's query
+            raise UnknownIdentifierError("column 'courriel' is not declared")
+        return step(tree, direction, store, **kwargs)
+
+    monkeypatch.setattr(rewriter, "_step", failing)
+    with pytest.raises(UnsupportedSQLError) as err:
+        rewriter.reverse("SELECT email FROM shop.customers")
+    assert "courriel" not in str(err.value)
