@@ -21,7 +21,7 @@ from typing import Annotated, Any
 import duckdb
 import typer
 
-from .contracts import Report, check_mongo, check_query, check_tables
+from .contracts import Report, check_mongo, check_properties, check_query, check_tables
 from .ddl_import import draft_mapping
 from .env_guard import LeakGuard, wrapped_env
 from .errors import ConfigError, ShadowmapError
@@ -292,7 +292,9 @@ def validate(
         for source in sources or []:
             name = contract or Path(source).stem
             rule = ctx.config.contract(name) if contract or name in known else None
-            if source.endswith(".json"):
+            if source.endswith((".yml", ".yaml")):
+                reports.append(check_properties(ctx.rewriter, _read(source), source))
+            elif source.endswith(".json"):
                 reports.append(check_mongo(scope, ctx.rewriter, _read(source), source, workspace))
             else:
                 reports.append(check_query(con, scope, _read(source), rule, ctx.rewriter, source))

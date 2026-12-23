@@ -16,13 +16,13 @@ from typing import Literal
 import duckdb
 
 from .config import MONGODB, ShadowConfig
-from .contracts import Report, check_mongo, check_query
+from .contracts import Report, check_mongo, check_properties, check_query
 from .errors import ConfigError, ShadowmapError
 from .rewriter import Rewriter
 
 Status = Literal["unchanged", "modified", "new", "deleted"]
 MONGO_SUFFIX = ".json"
-SUFFIXES = (".sql", MONGO_SUFFIX)
+SUFFIXES = (".sql", MONGO_SUFFIX, ".yml")
 
 
 def _digest(text: str) -> str:
@@ -113,14 +113,19 @@ def review(
         if item.target is not None:
             contract = next((c for c in config.contracts if c.name == item.target.stem), None)
         mongo = name.endswith(MONGO_SUFFIX)
+        properties = name.endswith(".yml")
         if mongo:
             item.report = check_mongo(config, rewriter, text, name, workspace)
+        elif properties:
+            item.report = check_properties(rewriter, text, name)
         else:
             item.report = check_query(con, config, text, contract, rewriter, name)
         if item.report.ok:
             try:
                 if mongo:
                     item.dialect = MONGODB
+                elif properties:
+                    item.dialect = "dbt"
                 else:
                     item.dialect = dialect_of(item.target, text) if dialect_of else rewriter.dialect
                 real = rewriter.using(item.dialect)

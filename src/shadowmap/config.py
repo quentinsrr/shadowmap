@@ -35,14 +35,15 @@ TYPE_FAMILIES = {
 
 
 MONGODB = "mongodb"
+DBT_YAML = "dbt"  # dbt property files (models/**/*.yml)
 
 
 def known_dialect(name: str) -> str:
     """A dialect name sqlglot can parse, or `mongodb`, lowercased."""
     from sqlglot.dialects.dialect import Dialect
 
-    if name.lower() == MONGODB:
-        return MONGODB
+    if name.lower() in (MONGODB, DBT_YAML):
+        return name.lower()
     try:
         Dialect.get_or_raise(sqlglot_name(name.lower()))
     except ValueError as e:
@@ -519,7 +520,8 @@ def query_sources(config: ShadowConfig, base: Path) -> dict[Path, str]:
         if not matches:
             raise ConfigError(f"queries pattern {pattern!r} matches no file")
         for path in matches:
-            chosen = dialect or (MONGODB if path.suffix.lower() == ".json" else config.real_dialect)
+            by_suffix = {".json": MONGODB, ".yml": DBT_YAML, ".yaml": DBT_YAML}
+            chosen = dialect or by_suffix.get(path.suffix.lower(), config.real_dialect)
             if found.setdefault(path, chosen) != chosen:
                 raise ConfigError(f"{path} is matched by two query patterns with different dialects")
     return dict(sorted(found.items()))

@@ -62,7 +62,7 @@ class Context:
         ctx = cls(
             config, base, Rewriter(config, PseudonymStore.load(base / ".shadowmap" / "pseudonyms.json"))
         )
-        ctx.rewriter.models = ctx.queries  # dbt refs read the other query files
+        ctx.rewriter.models = ctx.models  # dbt refs read the other query files
         return ctx
 
     def guard(self) -> LeakGuard:
@@ -82,6 +82,10 @@ class Context:
 
     def dialects(self) -> dict[str, str]:
         return {stem: dialect for stem, (_, dialect) in self.query_files().items()}
+
+    def models(self) -> dict[str, str]:
+        """SQL query files by stem: the dbt models a ref can name."""
+        return {s: p.read_text(encoding="utf-8") for s, p in self.query_paths().items() if p.suffix == ".sql"}
 
     def queries(self) -> dict[str, str]:
         return {stem: path.read_text(encoding="utf-8") for stem, path in self.query_paths().items()}

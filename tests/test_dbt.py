@@ -144,3 +144,76 @@ def test_incremental_model_runs_on_mocks(project):  # noqa: F811
     run("generate", "-o", ws)
     fake = ws / "sql" / f"{rewriter().file_name('orders_inc')}.sql"
     assert "PASS  execution" in run("validate", "-w", ws, fake)
+
+
+PROPERTIES = """version: 2
+models:
+  - name: clients_platine
+    description: Platinum clients of the loyalty team
+    columns:
+      - name: id_client
+        description: Client key
+        tests: [unique, not_null, {relationships: {to: "ref('stg_clients')", field: id_client}}]
+      - name: nb_commandes
+        data_type: bigint
+  - name: stg_clients
+    columns:
+      - name: segment_fidelite
+        tests:
+          - accepted_values: {values: [PLATINE, CUIVRE], severity: warn}
+"""
+
+
+def test_property_files_round_trip():
+    r = rewriter()
+    props = r.using("dbt")
+    fake = props.forward(PROPERTIES)
+    for real in ("clients_platine", "id_client", "PLATINE", "Platinum", "loyalty", "segment"):
+        assert real not in fake
+    assert "unique" in fake and "accepted_values" in fake and "bigint" in fake
+    assert f"ref('{r.file_name('stg_clients')}')" in fake
+    import yaml
+
+    assert yaml.safe_load(props.reverse(fake)) == yaml.safe_load(PROPERTIES)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("tests: [unique, not_null,", "tests: [dbt_utils.at_least_one, not_null,"),
+        ("- name: nb_commandes", "- name: secret_column"),
+        ("version: 2\n", "version: 2\nsources: []\n"),
+        ("- name: stg_clients", "- name: unknown_model"),
+        ("data_type: bigint", "data_type: bigint; drop table x"),
+    ],
+)
+def test_property_files_refuse_unknown_content(change):
+    with pytest.raises((UnsupportedSQLError, UnknownIdentifierError)):
+        rewriter().using("dbt").forward(PROPERTIES.replace(*change))
+
+
+def test_property_files_in_a_project(project):  # noqa: F811
+    private = project / "private"
+    (private / "models").mkdir()
+    for name, text in MODELS.items():
+        (private / "models" / f"{name}.sql").write_text(text)
+    (private / "models" / "_models.yml").write_text(PROPERTIES)
+    cfg = private / "shadowmap.yaml"
+    cfg.write_text(
+        cfg.read_text().replace(
+            'queries: ["sql/*.sql"]', 'queries: ["sql/*.sql", "models/*.sql", "models/*.yml"]'
+        )
+    )
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    fake = ws / "sql" / f"{rewriter().file_name('_models')}.yml"
+    assert "PASS  translation" in run("validate", "-w", ws, fake)
+    import yaml
+
+    doc = yaml.safe_load(fake.read_text())
+    doc["models"][0]["columns"][1]["tests"] = ["not_null"]
+    fake.write_text(yaml.safe_dump(doc, sort_keys=False))
+    out = run("review", "-w", ws)
+    assert "_models.yml" in out and "+    - not_null" in out
+    run("review", "-w", ws, "--apply", "--yes")
+    assert "Platinum clients" in (private / "models" / "_models.yml").read_text()

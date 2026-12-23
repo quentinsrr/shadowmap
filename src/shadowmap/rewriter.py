@@ -14,7 +14,7 @@ from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 
 from . import dbt
-from .config import MONGODB, ShadowConfig
+from .config import DBT_YAML, MONGODB, ShadowConfig
 from .dialects import builtins, canonical, sqlglot_name
 from .env_guard import LeakGuard
 from .errors import UnsupportedSQLError
@@ -59,6 +59,10 @@ class Rewriter:
         if not dialect:
             return self
         key = dialect.lower()
+        if key == DBT_YAML and key not in self._siblings:
+            from .dbt_yaml import DbtYamlRewriter
+
+            self._siblings[key] = DbtYamlRewriter(self._siblings[self.config.real_dialect])
         if key == MONGODB and key not in self._siblings:
             from .mongo import MongoRewriter
 

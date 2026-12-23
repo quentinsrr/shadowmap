@@ -318,3 +318,23 @@ def _check_model(
         return report
     finally:
         con.execute("ROLLBACK")
+
+
+def check_properties(rewriter: Rewriter, text: str, subject: str = "properties") -> Report:
+    """A dbt property file: checked on its structure and translation; its tests run with dbt, not here."""
+    report = Report(subject=subject)
+    properties = rewriter.using("dbt")
+    try:
+        properties.analyze(text, "fake")
+    except ShadowmapError as e:
+        report.add("parse", False, str(e))
+        return report
+    report.add("parse", True)
+    try:
+        properties.reverse(text)
+    except ShadowmapError as e:
+        report.add("translation", False, str(e))
+        return report
+    report.add("translation", True)
+    report.checks.append(Check(name="execution", status="skip", detail="dbt tests are run by dbt"))
+    return report

@@ -156,6 +156,12 @@ dbt_sources:
   erp.customers: raw_erp.customers   # {{ source('erp', 'customers') }} reads raw_erp.customers
 ```
 
+Property files (`models/**/*.yml`, matched by a `queries` pattern) are translated too: model and column
+names follow the models' output columns, `unique`, `not_null`, `accepted_values` (values translated like
+literals) and `relationships` tests are kept, descriptions become reversible pseudonyms. Other tests, other
+keys and `sources:` blocks are refused. A file applied back is rewritten in canonical YAML: its comments are
+not kept.
+
 In the workspace every model is also a view, `dbt_models."<pseudonym>"`, so that `validate` and review run models
 that read other models on the mock data.
 
