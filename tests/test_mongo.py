@@ -473,3 +473,18 @@ def test_engine_strings_like_mongodb():
 
     cases = [{"$toString": 42.0}, {"$toString": True}, {"$toUpper": 1.5}, {"$toString": False}]
     assert [evaluate(e, {}, {}) for e in cases] == ["42", "true", "1.5", "false"]
+
+
+def test_an_unknown_field_suggests_a_close_fake_name_to_the_agent():
+    from test_fuzz_mongo import _config
+
+    from shadowmap.errors import UnknownIdentifierError
+    from shadowmap.rewriter import Rewriter
+
+    config = _config()
+    table = config.schemas[0].tables[0]
+    field = table.columns[1]
+    query = json.dumps({"collection": table.fake, "find": {field.fake + "x": 1}})
+    with pytest.raises(UnknownIdentifierError, match=f"did you mean '{field.fake}'") as err:
+        Rewriter(config).using("mongodb").reverse(query)
+    assert field.real not in str(err.value)

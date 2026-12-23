@@ -13,6 +13,7 @@ current document: an unknown field, operator or stage raises instead of passing 
 
 from __future__ import annotations
 
+import difflib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -194,15 +195,17 @@ class _Walk:
                 raise UnknownIdentifierError(self._unknown(path))
             node = level.get(part)
             if node is None:
-                raise UnknownIdentifierError(self._unknown(path))
+                raise UnknownIdentifierError(self._unknown(path, part, level))
             out.append(node.out)
             level = node.children
         return ".".join(out), node
 
-    def _unknown(self, path: str) -> str:
-        return (
-            f"field {path!r} is not in the mapping" if not self.forward else "a field is not in the mapping"
-        )
+    def _unknown(self, path: str, part: str = "", level: Shape | None = None) -> str:
+        if self.forward:
+            return "a field is not in the mapping"
+        # Only on the agent's side: the close names offered are fake ones it may already see.
+        close = difflib.get_close_matches(part, list(level or {}), n=1, cutoff=0.6) if part else []
+        return f"field {path!r} is not in the mapping" + (f"; did you mean {close[0]!r}?" if close else "")
 
     def define(self, shape: Shape, name: str, node: Node) -> str:
         """Add or replace a (possibly dotted) field of the current document; returns its name."""

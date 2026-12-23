@@ -10,7 +10,7 @@
 
 ### Changed
 - A folder or a missing file given as a query file gets a clear error instead of an OS error.
-- An unknown column or table suggests a close name of the same side (real names for real SQL, fake names for the agent).
+- An unknown column, table or MongoDB field (agent side) suggests a close name of the same side (real names for real SQL, fake names for the agent).
 - `generate` says why a table with `rows: 0` is empty. The workspace guide asks for new queries in `sql/`.
 
 ## 0.7.0
