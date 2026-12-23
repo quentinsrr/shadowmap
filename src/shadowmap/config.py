@@ -54,7 +54,9 @@ def known_dialect(name: str) -> str:
 
 @lru_cache(maxsize=1)
 def reserved_words() -> frozenset[str]:
-    rows = duckdb.sql("SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'")
+    rows = duckdb.connect().sql(
+        "SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'"
+    )
     return frozenset(r[0].lower() for r in rows.fetchall())
 
 

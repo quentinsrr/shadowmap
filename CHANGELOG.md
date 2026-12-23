@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- GUI: concurrent requests no longer fail with "connection is busy" (DuckDB lookups use private connections).
+
 ### Added
 - `SHADOWMAP_REAL=1 pytest tests/test_real_engines.py`: round trips, JSON paths included, checked on PostgreSQL 17, Oracle 23ai and
   MongoDB 7, each in a throwaway Docker container; the mock MongoDB engine is compared with MongoDB too.

@@ -141,7 +141,7 @@ def sqlglot_name(dialect: str) -> str:
 def builtins(dialect: str) -> frozenset[str]:
     """Upper-case builtin function names; empty when the dialect has no list."""
     if dialect == "duckdb":
-        rows = duckdb.sql("SELECT DISTINCT function_name FROM duckdb_functions()").fetchall()
+        rows = duckdb.connect().sql("SELECT DISTINCT function_name FROM duckdb_functions()").fetchall()
         return SYNTAX | {r[0].upper() for r in rows}
     try:
         text = resources.files("shadowmap.functions").joinpath(f"{dialect.lower()}.txt").read_text()
