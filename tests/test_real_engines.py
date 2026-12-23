@@ -1,0 +1,181 @@
+"""Round trips checked on real engines, in throwaway Docker containers.
+
+Skipped by default. Run with Docker available:
+    SHADOWMAP_REAL=1 pytest tests/test_real_engines.py
+Each test starts its own container and removes it; nothing else on the machine is touched.
+"""
+
+import json
+import os
+import random
+import shutil
+import subprocess
+import time
+import uuid
+
+import duckdb
+import pytest
+from conftest import EXAMPLE
+from test_fuzz import Generator
+from test_fuzz_mongo import Generator as MongoGenerator
+from test_fuzz_mongo import _config, _rename, _twin, _values
+
+from shadowmap.config import load_config
+from shadowmap.errors import ShadowmapError
+from shadowmap.rewriter import Rewriter
+from shadowmap.synth_db import populate
+
+QUERIES = int(os.environ.get("SHADOWMAP_FUZZ", "300"))
+pytestmark = pytest.mark.skipif(
+    os.environ.get("SHADOWMAP_REAL") != "1" or not shutil.which("docker"),
+    reason="needs SHADOWMAP_REAL=1 and Docker",
+)
+
+
+def _container(image: str, ready: list[str], *env: str):
+    name = f"shadowmap-test-{uuid.uuid4().hex[:8]}"
+    args = [a for e in env for a in ("-e", e)]
+    subprocess.run(
+        ["docker", "run", "-d", "--rm", "--name", name, *args, image], check=True, capture_output=True
+    )
+    for _ in range(120):
+        if subprocess.run(["docker", "exec", name, *ready], capture_output=True).returncode == 0:
+            return name
+        time.sleep(1)
+    subprocess.run(["docker", "stop", name], capture_output=True)
+    pytest.fail(f"{image} did not start")
+
+
+def _exec(name: str, command: list[str], text: str) -> tuple[int, str]:
+    result = subprocess.run(
+        ["docker", "exec", "-i", name, *command], input=text, capture_output=True, text=True
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+@pytest.fixture
+def postgres():
+    name = _container("postgres:17-alpine", ["pg_isready", "-U", "postgres", "-q"], "POSTGRES_PASSWORD=x")
+    yield lambda sql: _exec(name, ["psql", "-U", "postgres", "-qAt", "-v", "ON_ERROR_STOP=1"], sql)
+    subprocess.run(["docker", "stop", name], capture_output=True)
+
+
+@pytest.fixture
+def mongo():
+    name = _container("mongo:7", ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"])
+    yield lambda script: _exec(name, ["mongosh", "--quiet", "--file", "/dev/stdin"], script)
+    subprocess.run(["docker", "stop", name], capture_output=True)
+
+
+def _real_tables(config):
+    """The mock data under real names: (schema, table, columns, rows)."""
+    con = duckdb.connect()
+    populate(con, config)
+    for s in config.schemas:
+        for t in s.tables:
+            cols = []
+            for c in t.columns:
+                whens = " ".join(f"WHEN '{f}' THEN '{r}'" for r, f in c.values.items())
+                cols.append((f"CASE {c.fake} {whens} END" if whens else c.fake) + f" AS {c.real}")
+            rel = con.sql(f"SELECT {', '.join(cols)} FROM {s.fake}.{t.fake}")
+            yield s.real, t.real, list(zip(rel.columns, map(str, rel.types), strict=True)), rel.fetchall()
+
+
+def _literal(value) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def test_postgres_round_trip_keeps_rows(postgres):
+    config = load_config(EXAMPLE / "shadowmap.yaml").model_copy(update={"mask_numbers": False})
+    setup = []
+    for schema, table, columns, rows in _real_tables(config):
+        setup.append(f"CREATE SCHEMA IF NOT EXISTS {schema};")
+        setup.append(f"CREATE TABLE {schema}.{table} ({', '.join(f'{n} {t}' for n, t in columns)});")
+        setup += [f"INSERT INTO {schema}.{table} VALUES ({', '.join(map(_literal, r))});" for r in rows]
+    code, out = postgres("\n".join(setup))
+    assert code == 0, out[-500:]
+    checked = 0
+    for seed in range(QUERIES):
+        sql = Generator(seed).query()
+        rewriter = Rewriter(config)
+        try:
+            back = rewriter.reverse(rewriter.forward(sql))
+        except ShadowmapError:
+            continue
+        before, after = postgres(sql + ";"), postgres(back.rstrip().rstrip(";") + ";")
+        assert before[0] == after[0] == 0, (sql, back, after[1][-300:])
+        assert sorted(before[1].splitlines()) == sorted(after[1].splitlines()), (sql, back)
+        checked += 1
+    assert checked > QUERIES * 0.95
+
+
+def _mongo_js(db: str, query: dict) -> str:
+    coll = f"db.getSiblingDB({json.dumps(db)}).getCollection({json.dumps(query['collection'])})"
+    if "aggregate" in query:
+        return f"{coll}.aggregate({json.dumps(query['aggregate'])}).toArray()"
+    out = f"{coll}.find({json.dumps(query.get('find', {}))}, {json.dumps(query.get('projection', {}))})"
+    for key in ("sort", "skip", "limit"):
+        if key in query:
+            out += f".{key}({json.dumps(query[key])})"
+    return out + ".toArray()"
+
+
+def _unordered(query: dict) -> bool:
+    """Stages whose output order MongoDB leaves undefined, or that pick among ties."""
+    stages = query.get("aggregate", [])
+    return any(
+        k in st for st in stages for k in ("$group", "$setWindowFields", "$sortByCount", "$limit", "$facet")
+    )
+
+
+def _norm(value):
+    if isinstance(value, list):
+        return [_norm(v) for v in value]
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else round(value, 6)
+    return value
+
+
+def test_mongodb_translation_keeps_documents(mongo):
+    config = _config()
+    twin = _twin(random.Random(0))
+    mock = {"requests": [_rename(d, config, "tickets") for d in twin["tickets"]],
+            "accounts": [_rename(d, config, "clients") for d in twin["clients"]]}  # fmt: skip
+    pairs = []
+    for seed in range(QUERIES):
+        query = MongoGenerator(seed).query()
+        try:
+            pairs.append((query, json.loads(Rewriter(config).using("mongodb").forward(json.dumps(query)))))
+        except ShadowmapError:
+            continue
+    load = ";".join(
+        f"db.getSiblingDB('{db}').getCollection('{c}').insertMany({json.dumps(docs)})"
+        for db, data in (("real", twin), ("mock", mock))
+        for c, docs in data.items()
+    )
+    calls = ",".join(f"[{_mongo_js('real', q)},{_mongo_js('mock', f)}]" for q, f in pairs)
+    code, out = mongo(f"{load};print(EJSON.stringify([{calls}], {{relaxed: true}}))")
+    assert code == 0, out[-500:]
+    renamed = {}
+    for table in config.schemas[0].tables:
+        for column in table.columns:
+            renamed.update(column.values)
+
+    def mapped(v):
+        if isinstance(v, list):
+            return [mapped(x) for x in v]
+        if isinstance(v, str):
+            return renamed.get(v, renamed.get(v.lower(), v).upper() if v.isupper() else v)
+        return v
+
+    differ = 0
+    for (query, _), (real, fake) in zip(pairs, json.loads(out.strip().splitlines()[-1]), strict=True):
+        want, got = _norm(mapped(_values(real))), _norm(_values(fake))
+        if want != got and not (_unordered(query) and sorted(map(repr, want)) == sorted(map(repr, got))):
+            differ += 1
+    # A $limit after ties may keep different documents on each side: MongoDB does not fix which.
+    assert differ <= len(pairs) // 100, differ
