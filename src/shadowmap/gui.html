@@ -592,7 +592,7 @@ views.mapping = async () => {
   const tbody = el("tbody");
   const counter = el("span", { class: "muted" });
   const save = el("button", { class: "btn primary", disabled: true, onclick: () => submit() }, "Save");
-  const revert = el("button", { class: "btn", disabled: true, onclick: () => { for (const r of rows) r.value = r.fake; render(); } }, "Revert");
+  const revert = el("button", { class: "btn", disabled: true, onclick: () => { for (const r of rows) { r.value = r.fake; delete r.lastValid; } render(); } }, "Revert");
   const exportCsv = el("button", { class: "btn", title: "Every name as kind,scope,real,fake: rename in a spreadsheet, then import. The file holds real names: keep it private.", onclick: async () => {
     const r = await call("/api/mapping/csv");
     const link = el("a", { href: URL.createObjectURL(new Blob([r.csv], { type: "text/csv" })), download: "shadowmap-names.csv" });
@@ -638,6 +638,24 @@ views.mapping = async () => {
     const head = depth > 1 && parent.length === depth - 1 ? parent.join(".") + "." : "";
     for (let n = 1; ; n++) { const name = head + prefix + String(n).padStart(2, "0"); if (!used.has(name.toLowerCase())) return name; }
   };
+  // Nested names share their parents' fake names: a new parent name shows at once on the other rows.
+  const nestable = r => r.kind === "json key" || (r.kind === "column" && r.database === "mongodb");
+  const followParents = r => {
+    if (!nestable(r)) return;
+    // Compared with the last valid name: while typing, the field is briefly empty or half written.
+    const a = (r.lastValid ?? r.fake).split("."), b = r.value.trim().split(".");
+    if (a.length !== b.length || b.some(p => !NAME.test(p))) return;
+    r.lastValid = b.join(".");
+    for (let depth = r.kind === "json key" ? a.length : a.length - 1; depth >= 1; depth--) {
+      const from = a.slice(0, depth).join("."), to = b.slice(0, depth).join(".");
+      if (from === to) continue;
+      for (const o of rows) {
+        if (o === r || o.kind !== r.kind || o.scope !== r.scope || !o.value.startsWith(from + ".")) continue;
+        o.value = to + o.value.slice(from.length);
+        if (o.show) o.show();
+      }
+    }
+  };
   const update = () => {
     const d = dirty().length, bad = problems();
     counter.textContent = d ? `${d} unsaved change(s)` : "";
@@ -664,7 +682,7 @@ views.mapping = async () => {
       const note = el("td");
       const tr = el("tr", {}, el("td", {}, badge(r.kind)), el("td", {}, r.database ? badge(r.database) : el("span", { class: "muted" }, "—")), el("td", { class: "mono" }, r.kind === "column" || r.kind === "table" ? el("span", { class: "muted" }, r.scope + ".") : null, r.real),
                     el("td", {}, input), note,
-                    el("td", {}, el("button", { class: "btn small", title: "Neutral name", onclick: () => { r.value = suggest(r); input.value = r.value; refresh(); } }, "Suggest")));
+                    el("td", {}, el("button", { class: "btn small", title: "Neutral name", onclick: () => { r.value = suggest(r); input.value = r.value; refresh(); followParents(r); } }, "Suggest")));
       const refresh = () => {
         const problem = problems().get(r), warn = warningsOf(r);
         input.classList.toggle("invalid", !!problem);
@@ -672,7 +690,8 @@ views.mapping = async () => {
         fill(note, problem ? badge(problem, "bad") : warn.length ? badge(warn[0], "warn") : "");
         update();
       };
-      input.addEventListener("input", () => { r.value = input.value; refresh(); });
+      input.addEventListener("input", () => { r.value = input.value; refresh(); followParents(r); });
+      r.show = () => { input.value = r.value; refresh(); };
       refresh();
       return tr;
     }));
