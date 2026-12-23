@@ -310,3 +310,9 @@ def test_scan_files_before_sharing(project, tmp_path):
     assert "nothing found" in run("scan", clean)
     out = run("scan", clean, leaky, code=1)
     assert "real-name" in out and "notes.ipynb" in out and "tbl_clients" not in out.split("real-name")[1]
+
+
+def test_a_folder_given_as_a_query_file_says_so(tmp_path):
+    result = CliRunner().invoke(app, ["rewrite", str(tmp_path), "-c", str(EXAMPLE / "shadowmap.yaml")])
+    assert result.exit_code == 2
+    assert "is a folder" in result.output

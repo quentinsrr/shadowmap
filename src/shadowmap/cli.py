@@ -114,7 +114,16 @@ def _warn(guard: LeakGuard) -> None:
 
 
 def _read(source: str) -> str:
-    return sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    if source == "-":
+        return sys.stdin.read()
+    path = Path(source)
+    if path.is_dir():
+        raise ConfigError(
+            f"{source} is a folder: give query files (for example {source}/*.sql) or -w for a workspace"
+        )
+    if not path.is_file():
+        raise ConfigError(f"{source}: no such file")
+    return path.read_text(encoding="utf-8")
 
 
 def _write(text: str, out: Path | None) -> None:
