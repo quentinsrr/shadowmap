@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import duckdb
 from sqlglot import exp
 
-from .errors import UnknownIdentifierError, UnsupportedSQLError
+from .errors import ShadowmapError, UnknownIdentifierError, UnsupportedSQLError
 from .resolver import Out, Resolver, Statement
 
 if TYPE_CHECKING:
@@ -160,6 +160,12 @@ class Models:
             try:
                 tree = stubbed(self.rewriter, parse(self.rewriter.models()[real]), "real", self)
                 statement = Resolver(self.rewriter.config, "forward", self.rewriter._scratch()).run(tree)
+            except ShadowmapError as e:
+                if str(e).startswith(("dbt models reference each other", "a referenced model")):
+                    raise  # names nothing
+                # The model is real SQL: its error would quote real names, maybe to the agent.
+                kind = type(e).__name__
+                raise UnsupportedSQLError(f"a referenced model cannot be translated ({kind})") from None
             finally:
                 self.active.discard(real)
             if any(not o.src for o in statement.outputs):
