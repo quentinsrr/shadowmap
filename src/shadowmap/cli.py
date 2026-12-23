@@ -397,6 +397,9 @@ def review_(
     """Review the agent's work: changed files, checks, real translation and diff. The output is private."""
     ctx = Context.load(config)
     _warn(ctx.guard())
+    manifest = workspace / "manifest.json"
+    if manifest.is_file() and config.stat().st_mtime > manifest.stat().st_mtime:
+        typer.echo("warning: the mapping changed after the workspace was generated; regenerate it", err=True)
     items = ctx.review(workspace)
     changed = [i for i in items if i.status != "unchanged"]
     typer.echo(f"{len(items)} file(s): {len(changed)} changed")
