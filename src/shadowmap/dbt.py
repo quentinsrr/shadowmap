@@ -150,7 +150,9 @@ class Models:
                 raise UnknownIdentifierError(f"ref to an unknown model {name!r}" + _hint(name.lower(), fakes))
             return real
         if name not in models:
-            raise UnknownIdentifierError("ref to an unknown model")
+            # Real side: the close names offered are real model names, on the user's own screen.
+            hint = _hint(name.lower(), list(models))
+            raise UnknownIdentifierError(f"ref to an unknown model {name!r}{hint}")
         return name
 
     def outputs(self, real: str) -> list[Out]:
