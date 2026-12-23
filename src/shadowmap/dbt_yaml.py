@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from .dbt import Models
+from .dbt import Models, resolve_source
 from .env_guard import LeakGuard
 from .errors import UnknownIdentifierError, UnsupportedSQLError
 from .pseudonyms import Names
@@ -25,6 +25,7 @@ DBT_YAML = "dbt"
 SUFFIX = ".yml"
 SIMPLE_TESTS = {"unique", "not_null"}
 MATERIALIZED = {"table", "view", "incremental", "ephemeral"}
+PERIODS = ("minute", "hour", "day")
 DATA_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_ ]*(\([0-9, ]+\))?$")
 
 
@@ -184,17 +185,138 @@ class _Walk:
                 out[key] = self.tests(value, columns, None)
         return out
 
-    def document(self, doc: Any) -> dict:
-        if not isinstance(doc, dict) or set(doc) - {"version", "models"}:
+    def source_entry(self, item: Any) -> dict:
+        keys = {"name", "description", "schema", "tables", "loaded_at_field", "freshness"}
+        if not isinstance(item, dict) or set(item) - keys or not isinstance(item.get("name"), str):
             raise UnsupportedSQLError(
-                "a dbt property file has version and models (sources are not supported yet)"
+                "a source has name, schema, description, tables, loaded_at_field, freshness"
             )
+        tables = item.get("tables") or []
+        if not isinstance(tables, list) or not tables:
+            raise UnsupportedSQLError("a source needs its tables")
+        out_tables, other_names = [], set()
+        for table in tables:
+            entry, other = self.source_table(item, table)
+            out_tables.append(entry)
+            other_names.add(other)
+        if len(other_names) != 1:
+            raise UnsupportedSQLError("the tables of one source must be in one schema")
+        out: dict = {"name": other_names.pop()}
+        for key, value in item.items():
+            if key == "description":
+                out[key] = self.text(value)
+            elif key == "freshness":
+                out[key] = self.freshness(value)
+            elif key == "loaded_at_field":
+                raise UnsupportedSQLError("put loaded_at_field on the tables of the source")
+        out["tables"] = out_tables
+        return out
+
+    def source_table(self, source: dict, item: Any) -> tuple[dict, str]:
+        keys = {
+            "name",
+            "identifier",
+            "description",
+            "columns",
+            "tests",
+            "data_tests",
+            "loaded_at_field",
+            "freshness",
+        }
+        if not isinstance(item, dict) or set(item) - keys or not isinstance(item.get("name"), str):
+            raise UnsupportedSQLError("a source table has name, identifier, description, columns and tests")
+        config = self.rewriter.config
+        if self.forward:
+            schema = str(source.get("schema") or source["name"])
+            table = str(item.get("identifier") or item["name"])
+            resolved = resolve_source(self.rewriter, source["name"], item["name"])
+            if (schema.lower(), table.lower()) != (resolved[0].lower(), resolved[1].lower()):
+                raise UnsupportedSQLError(
+                    "declare this source table in dbt_sources (shadowmap import-dbt does it)"
+                )
+            entry = config.tables.get((schema.lower(), table.lower()))
+            if entry is None:
+                raise UnknownIdentifierError("a source table is not in the mapping")
+            s, t = entry
+            other_source, other_name = s.fake, t.fake
+            columns = {c.real.lower(): (c.fake, c) for c in t.columns}
+        else:
+            if "identifier" in item or "schema" in source:
+                raise UnsupportedSQLError("fake source files name tables by their fake names only")
+            entry = next(
+                ((s, t) for s, t in config.tables.values()
+                 if s.fake.lower() == source["name"].lower() and t.fake.lower() == item["name"].lower()),
+                None,
+            )  # fmt: skip
+            if entry is None:
+                raise UnknownIdentifierError(
+                    f"source table {source['name']}.{item['name']} is not in the mapping"
+                )
+            s, t = entry
+            back = {v.lower(): k for k, v in config.dbt_sources.items()}
+            written = back.get(f"{s.real}.{t.real}".lower())
+            other_source, other_name = written.split(".", 1) if written else (s.real, t.real)
+            columns = {c.fake.lower(): (c.real, c) for c in t.columns}
+        out: dict = {"name": other_name}
+        if not self.forward:
+            if other_source.lower() != s.real.lower():
+                self.schemas[other_source] = s.real
+            if other_name.lower() != t.real.lower():
+                out["identifier"] = t.real
+        for key, value in item.items():
+            if key == "description":
+                out[key] = self.text(value)
+            elif key == "columns":
+                if not isinstance(value, list):
+                    raise UnsupportedSQLError("columns must be a list")
+                out[key] = [self.column(c, columns) for c in value]
+            elif key in ("tests", "data_tests"):
+                out[key] = self.tests(value, columns, None)
+            elif key == "loaded_at_field":
+                out[key] = self.column_name(columns, value)[0]
+            elif key == "freshness":
+                out[key] = self.freshness(value)
+        return out, other_source
+
+    def freshness(self, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or set(value) - {"warn_after", "error_after"}:
+            raise UnsupportedSQLError("freshness has warn_after and error_after")
+        for rule in value.values():
+            shape = isinstance(rule, dict) and set(rule) <= {"count", "period"}
+            if not (shape and isinstance(rule.get("count"), int) and rule.get("period") in PERIODS):
+                raise UnsupportedSQLError("freshness rules are {count, period: minute|hour|day}")
+        return value
+
+    def document(self, doc: Any) -> dict:
+        if not isinstance(doc, dict) or set(doc) - {"version", "models", "sources"}:
+            raise UnsupportedSQLError("a dbt property file has version, models and sources")
         if doc.get("version", 2) != 2:
             raise UnsupportedSQLError("only version: 2 property files are supported")
-        models = doc.get("models") or []
-        if not isinstance(models, list):
-            raise UnsupportedSQLError("models must be a list")
-        return {"version": 2, "models": [self.model_entry(m) for m in models]}
+        out: dict = {"version": 2}
+        self.schemas: dict[str, str] = {}
+        for key in ("models", "sources"):
+            if key not in doc:
+                continue
+            items = doc.get(key) or []
+            if not isinstance(items, list):
+                raise UnsupportedSQLError(f"{key} must be a list")
+            if key == "models":
+                out[key] = [self.model_entry(m) for m in items]
+            else:
+                out[key] = []
+                for source in items:
+                    entry = self.source_entry(source)
+                    schema = self.schemas.get(entry["name"])
+                    if schema is not None:
+                        entry = {
+                            "name": entry["name"],
+                            "schema": schema,
+                            **{k: v for k, v in entry.items() if k != "name"},
+                        }
+                    out[key].append(entry)
+        return out
 
 
 def _load(text: str) -> Any:
@@ -251,7 +373,30 @@ class DbtYamlRewriter:
 
 
 def _canonical(doc: Any) -> Any:
-    """The document as written back: version 2 first."""
-    if isinstance(doc, dict) and "models" in doc:
-        return {"version": 2, "models": doc.get("models") or []}
-    return doc
+    """The document as written back: version 2 first, `schema` and `identifier` only when they differ."""
+    if not isinstance(doc, dict):
+        return doc
+    out: dict = {"version": 2}
+    for key in ("models", "sources"):
+        if key in doc:
+            out[key] = doc.get(key) or []
+    for source in out.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        if str(source.get("schema", source.get("name"))).lower() == str(source.get("name")).lower():
+            source.pop("schema", None)
+        elif "schema" in source:
+            schema = source.pop("schema")
+            rest = {k: source.pop(k) for k in list(source) if k != "name"}
+            source.update({"schema": schema, **rest})
+        for table in source.get("tables") or []:
+            if (
+                isinstance(table, dict)
+                and str(table.get("identifier", table.get("name"))).lower() == str(table.get("name")).lower()
+            ):
+                table.pop("identifier", None)
+            elif isinstance(table, dict) and "identifier" in table:
+                ident = table.pop("identifier")
+                rest = {k: table.pop(k) for k in list(table) if k != "name"}
+                table.update({"identifier": ident, **rest})
+    return out

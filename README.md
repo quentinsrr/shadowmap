@@ -158,8 +158,9 @@ dbt_sources:
 
 Property files (`models/**/*.yml`, matched by a `queries` pattern) are translated too: model and column
 names follow the models' output columns, `unique`, `not_null`, `accepted_values` (values translated like
-literals) and `relationships` tests are kept, descriptions become reversible pseudonyms. Other tests, other
-keys and `sources:` blocks are refused. A file applied back is rewritten in canonical YAML: its comments are
+literals) and `relationships` tests are kept, descriptions become reversible pseudonyms. `sources:` blocks are translated as
+well (the source name becomes the fake schema, `schema` and `identifier` come back from `dbt_sources`;
+`loaded_at_field` and `freshness` are kept). Other tests and other keys are refused. A file applied back is rewritten in canonical YAML: its comments are
 not kept.
 
 In the workspace every model is also a view, `dbt_models."<pseudonym>"`, so that `validate` and review run models

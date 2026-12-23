@@ -182,7 +182,7 @@ def test_property_files_round_trip():
     [
         ("tests: [unique, not_null,", "tests: [dbt_utils.at_least_one, not_null,"),
         ("- name: nb_commandes", "- name: secret_column"),
-        ("version: 2\n", "version: 2\nsources: []\n"),
+        ("version: 2\n", "version: 2\nseeds: []\n"),
         ("- name: stg_clients", "- name: unknown_model"),
         ("data_type: bigint", "data_type: bigint; drop table x"),
     ],
@@ -217,3 +217,51 @@ def test_property_files_in_a_project(project):  # noqa: F811
     assert "_models.yml" in out and "+    - not_null" in out
     run("review", "-w", ws, "--apply", "--yes")
     assert "Platinum clients" in (private / "models" / "_models.yml").read_text()
+
+
+SOURCES = """version: 2
+sources:
+  - name: erp
+    schema: boutique_prod
+    description: ERP extract
+    freshness: {warn_after: {count: 12, period: hour}}
+    tables:
+      - name: clients
+        identifier: tbl_clients
+        loaded_at_field: date_inscription
+        columns:
+          - name: id_client
+            tests: [unique, not_null]
+          - name: segment_fidelite
+            tests: [{accepted_values: {values: [PLATINE]}}]
+"""
+
+
+def test_sources_blocks_round_trip():
+    from shadowmap.config import ShadowConfig
+
+    base = load_config(EXAMPLE / "shadowmap.yaml")
+    data = base.model_dump()
+    data["dbt_sources"] = {"erp.clients": "boutique_prod.tbl_clients"}
+    r = Rewriter(ShadowConfig.model_validate(data))
+    r.models = lambda: MODELS
+    props = r.using("dbt")
+    fake = props.forward(SOURCES)
+    for real in (
+        "erp",
+        "boutique_prod",
+        "tbl_clients",
+        "clients",
+        "date_inscription",
+        "PLATINE",
+        "ERP extract",
+    ):
+        assert real not in fake, real
+    import yaml
+
+    doc = yaml.safe_load(fake)
+    assert doc["sources"][0]["name"] == "shop" and doc["sources"][0]["tables"][0]["name"] == "customers"
+    assert yaml.safe_load(props.reverse(fake)) == yaml.safe_load(SOURCES)
+    # without dbt_sources the source name cannot be told from the schema
+    with pytest.raises(UnsupportedSQLError, match="dbt_sources"):
+        rewriter().using("dbt").forward(SOURCES)
