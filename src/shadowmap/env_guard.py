@@ -117,6 +117,64 @@ BOILERPLATE = frozenset(
 )
 
 
+_RUN = re.compile(r"[^\W_]+")
+
+
+def _compile(terms: Iterable[str]) -> re.Pattern[str] | None:
+    terms = sorted(set(terms), key=lambda t: (-len(t), t))
+    if not terms:
+        return None
+    body = "|".join(re.escape(t) for t in terms)
+    # Underscore counts as a separator, so a real table name is found inside a compound alias.
+    return re.compile(rf"(?<![^\W_])(?:{body})(?![^\W_])", re.I)
+
+
+class _Matcher:
+    """Counts whole-word occurrences like `_compile(terms).findall`, without one giant alternation.
+
+    A term that starts with a letter or digit can only match where a run of letters and digits starts,
+    and its own first run must equal that whole run: terms are indexed by it, so a scan costs one dict
+    lookup per word of the text instead of trying thousands of alternatives at each position.
+    """
+
+    def __init__(self, terms: Iterable[str]) -> None:
+        terms = {t.lower() for t in terms}
+        self.terms = terms
+        self.by_run: dict[str, list[str]] = {}
+        other = set()
+        for t in terms:
+            m = _RUN.match(t)
+            if m:
+                self.by_run.setdefault(m.group(), []).append(t)
+            else:
+                other.add(t)
+        for group in self.by_run.values():
+            group.sort(key=lambda t: (-len(t), t))
+        self.other = _compile(other)
+        self._fallback: re.Pattern[str] | None = None
+
+    def count(self, text: str) -> int:
+        if not self.terms:
+            return 0
+        low = text.lower()
+        if len(low) != len(text) or self.other is not None:
+            # Rare: case folding changes lengths, or terms start with punctuation. Keep exact semantics.
+            if self._fallback is None:
+                self._fallback = _compile(self.terms)
+            return len(self._fallback.findall(text))
+        n, end = 0, 0
+        for m in _RUN.finditer(low):
+            start = m.start()
+            if start < end:
+                continue
+            for t in self.by_run.get(m.group(), ()):
+                stop = start + len(t)
+                if low.startswith(t, start) and not (stop < len(low) and _RUN.match(low, stop)):
+                    n, end = n + 1, stop
+                    break
+        return n
+
+
 class LeakGuard:
     def __init__(self, config: ShadowConfig, real_values: Mapping[str, str] | None = None) -> None:
         self.real_values = {k: v for k, v in (real_values or {}).items() if len(v) >= MIN_VALUE_LENGTH}
@@ -128,16 +186,8 @@ class LeakGuard:
         self.unscanned = sorted(n for n in config.sensitive_names if n in ignored)
         fwd, rev = config.value_pairs
         values = {v.lower() for v in fwd if len(v) > 2 and v not in rev} - ignored
-        self._terms = self._compile(terms)
-        self._categories = self._compile(values)
-
-    @staticmethod
-    def _compile(terms: set[str]) -> re.Pattern[str] | None:
-        if not terms:
-            return None
-        body = "|".join(re.escape(t) for t in sorted(terms, key=lambda t: (-len(t), t)))
-        # Underscore counts as a separator, so a real table name is found inside a compound alias.
-        return re.compile(rf"(?<![^\W_])(?:{body})(?![^\W_])", re.I)
+        self._terms = _Matcher(terms)
+        self._categories = _Matcher(values)
 
     def scan_text(self, text: str, location: str = "text") -> list[Finding]:
         found = [Finding(location, "secret-pattern", n) for n, p in SECRET_PATTERNS.items() if p.search(text)]
@@ -152,9 +202,9 @@ class LeakGuard:
             }
             if any(v in text for v in variants):
                 found.append(Finding(location, "real-env-value", f"real value behind {name}"))
-        if self._terms and (n := len(self._terms.findall(text))):
+        if n := self._terms.count(text):
             found.append(Finding(location, "real-name", f"{n} occurrence(s) of declared real names"))
-        if self._categories and (n := len(self._categories.findall(text))):
+        if n := self._categories.count(text):
             found.append(Finding(location, "real-value", f"{n} occurrence(s) of declared real values"))
         return found
 
