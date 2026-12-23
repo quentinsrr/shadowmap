@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Added
 - Page and CSV: JSON keys are rows that can be renamed; renaming a parent key renames its nested keys.
@@ -22,6 +22,14 @@
   comes back as `->> 'a' ->> 'b'`.
 - Page: renaming sibling MongoDB fields or JSON keys in one save no longer puts back the old parent name.
 - Page: Suggest gave `undefined01` for JSON keys and a flat name for nested ones; it now keeps the parent path.
+- JSON paths are refused up front on BigQuery and Snowflake: on Snowflake the forward translation passed but
+  could not be reversed. MySQL and SQLite paths are translated.
+
+### Reliability
+- Checked on real engines in throwaway containers: on PostgreSQL 17, 2,000 random queries and 400 JSON path
+  queries return the same rows before and after the round trip; on Oracle 23ai, `JSON_VALUE` queries do too;
+  on MongoDB 7, 1,000 random queries give the same documents on real names and on their translation.
+- The injection fuzz covers Oracle and reverses every query it accepts.
 
 ## 0.6.0
 
