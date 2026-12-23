@@ -9,6 +9,7 @@ from typing import Literal
 
 from .config import ColumnKey, ShadowConfig, TableKey
 from .errors import UnknownIdentifierError
+from .resolver import _hint
 from .rewriter import Rewriter
 
 Level = Literal["upstream", "downstream", "both"]
@@ -93,8 +94,13 @@ class Lineage:
                 if parts in ((table, column), (schema, table, column)):
                     hits.add((*key, c.real.lower()))
         if len(hits) != 1:
+            names = []  # same side only: an agent never learns a real name, nor that it typed one
+            for s, t in self.config.tables.values():
+                schema, table = getattr(s, side), getattr(t, side)
+                names += [f"{schema}.{table}", *(f"{schema}.{table}.{getattr(c, side)}" for c in t.columns)]
+            hint = "" if hits else _hint(ref.lower(), [n.lower() for n in names])
             raise UnknownIdentifierError(
-                f"{ref!r} {'is ambiguous, qualify it' if hits else 'is not in the mapping'}"
+                f"{ref!r} {'is ambiguous, qualify it' if hits else 'is not in the mapping'}{hint}"
             )
         return hits.pop()
 

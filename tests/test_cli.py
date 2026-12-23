@@ -345,3 +345,9 @@ def test_scan_gives_line_numbers_not_text(project):
     notes.write_text("intro\nla table tbl_clients\nfin\n")
     out = run("scan", notes, code=1)
     assert "line 2" in out and "tbl_clients" not in out.replace(str(notes), "")
+
+
+def test_slice_suggests_a_close_name_of_the_same_side_only(project):
+    assert "did you mean 'shop.customers'" in run("slice", "--table", "shop.customer", code=2)
+    # A real name given as a fake one gets no hint: the answer would confirm it.
+    assert "did you mean" not in run("slice", "--table", "boutique_prod.tbl_clients", code=2)
