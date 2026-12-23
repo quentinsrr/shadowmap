@@ -26,7 +26,10 @@ if TYPE_CHECKING:
 TAG = re.compile(r"\{\{-?(.*?)-?\}\}|\{%-?(.*?)-?%\}|\{#.*?#\}", re.S)
 REF = "__dbt_ref_{}__"
 SRC = "__dbt_src_{}__"
-PLACEHOLDER = re.compile(r"__dbt_(ref|src)_(\d+)__")
+THIS = "__dbt_this__"
+MARK = "__dbt_incremental_filter__"
+INCREMENTAL = "\x00incremental\x00"
+PLACEHOLDER = re.compile(r"__dbt_(ref|src|this)_?(\d*)__")
 VIEWS = "dbt_models"
 CONFIG_VALUES = {
     "materialized": {"table", "view", "incremental", "ephemeral"},
@@ -42,9 +45,13 @@ def is_template(text: str) -> bool:
 @dataclass
 class Template:
     configs: list[dict[str, Any]] = field(default_factory=list)
-    sql: str = ""
+    sql: str = ""  # with INCREMENTAL where the `{% if is_incremental() %}` block was
     refs: list[str] = field(default_factory=list)  # model names, by placeholder index
     sources: list[tuple[str, str]] = field(default_factory=list)
+    incremental: str | None = None  # body of the block
+
+    def variant(self, incremental: bool) -> str:
+        return self.sql.replace(INCREMENTAL, (self.incremental or "") if incremental else "")
 
 
 def _call(text: str) -> tuple[str, list[Any], dict[str, Any]]:
@@ -58,7 +65,7 @@ def _call(text: str) -> tuple[str, list[Any], dict[str, Any]]:
             raise ValueError
     except (SyntaxError, ValueError):
         raise UnsupportedSQLError(
-            "only ref(), source() and config() with literal arguments are supported"
+            "only ref(), source(), config(), this and is_incremental() blocks are supported"
         ) from None
     return node.func.id, args, kwargs
 
@@ -66,43 +73,63 @@ def _call(text: str) -> tuple[str, list[Any], dict[str, Any]]:
 def parse(text: str) -> Template:
     out = Template()
     parts: list[str] = []
+    block: list[str] | None = None  # parts of the is_incremental() block while inside it
     position, started = 0, False
     for match in TAG.finditer(text):
         before = text[position : match.start()]
         position = match.end()
-        if match.group(2) is not None:
-            raise UnsupportedSQLError(
-                "Jinja blocks ({% ... %}) are not supported, only ref, source and config"
-            )
-        parts.append(before)
+        target = parts if block is None else block
+        target.append(before)
         if before.strip():
             started = True
+        if match.group(2) is not None:
+            statement = " ".join(match.group(2).split())
+            if statement == "if is_incremental()" and block is None and out.incremental is None:
+                block = []
+            elif statement == "endif" and block is not None:
+                out.incremental = "".join(block)
+                parts.append(INCREMENTAL)
+                block = None
+            else:
+                raise UnsupportedSQLError(
+                    "the only Jinja block supported is one {% if is_incremental() %} ... {% endif %}"
+                )
+            continue
         if match.group(1) is None:  # a comment: free text never crosses
+            continue
+        if match.group(1).strip() == "this":
+            if block is None:
+                raise UnsupportedSQLError("{{ this }} is only supported inside the is_incremental() block")
+            block.append(THIS)
             continue
         name, args, kwargs = _call(match.group(1))
         if name == "config":
-            if started or args:
+            if started or args or block is not None:
                 raise UnsupportedSQLError("config() goes before the SQL, with keyword arguments")
             out.configs.append(kwargs)
-        elif name == "ref":
+            continue
+        if name == "ref":
             if len(args) != 1 or kwargs or not isinstance(args[0], str):
                 raise UnsupportedSQLError("ref() takes one model name")
             if args[0] not in out.refs:
                 out.refs.append(args[0])
-            parts.append(REF.format(out.refs.index(args[0])))
-            started = True
+            target.append(REF.format(out.refs.index(args[0])))
         elif name == "source":
             if len(args) != 2 or kwargs or not all(isinstance(a, str) for a in args):
                 raise UnsupportedSQLError("source() takes a source name and a table name")
             pair = (args[0], args[1])
             if pair not in out.sources:
                 out.sources.append(pair)
-            parts.append(SRC.format(out.sources.index(pair)))
-            started = True
+            target.append(SRC.format(out.sources.index(pair)))
         else:
-            raise UnsupportedSQLError("only ref(), source() and config() are supported in dbt models")
+            raise UnsupportedSQLError("only ref(), source(), config() and this are supported in dbt models")
+        started = True
+    if block is not None:
+        raise UnsupportedSQLError("{% if is_incremental() %} has no {% endif %}")
     parts.append(text[position:])
     out.sql = "".join(parts)
+    if out.incremental is not None and not re.match(r"\s*(where|and)\b", out.incremental, re.I):
+        raise UnsupportedSQLError("the is_incremental() block must add a filter: WHERE ... or AND ...")
     return out
 
 
@@ -145,9 +172,26 @@ def _with(tree: exp.Expression) -> exp.With | None:
     return tree.args.get("with_")
 
 
-def stubbed(rewriter: Rewriter, template: Template, side: Side, models: Models) -> exp.Expression:
-    """The SQL of a template, refs as CTE stubs and sources as tables, on one side."""
-    sql = template.sql
+def _own_outputs(rewriter: Rewriter, template: Template, side: Side, models: Models) -> list[Out]:
+    """Output columns of the model itself (full refresh), for `{{ this }}`."""
+    tree = stubbed(rewriter, template, side, models)
+    direction = "forward" if side == "real" else "reverse"
+    outs = Resolver(rewriter.config, direction, rewriter._scratch()).run(tree).outputs
+    if any(not o.src for o in outs):
+        raise UnsupportedSQLError("an incremental model needs a name for every output column")
+    return outs
+
+
+def stubbed(
+    rewriter: Rewriter,
+    template: Template,
+    side: Side,
+    models: Models,
+    incremental: bool = False,
+    this: list[str] | None = None,
+) -> exp.Expression:
+    """The SQL of a template, refs (and `this`) as CTE stubs and sources as tables, on one side."""
+    sql = template.variant(incremental)
     for i, (source, table) in enumerate(template.sources):
         sql = sql.replace(SRC.format(i), f"{source}.{table}")
     trees = rewriter.parse(sql, side)
@@ -157,10 +201,18 @@ def stubbed(rewriter: Rewriter, template: Template, side: Side, models: Models) 
     stubs = []
     for i, name in enumerate(template.refs):
         outs = models.outputs(models.real_name(name, side))
-        columns = ", ".join(f"NULL AS {_quote(o.src if side == 'real' else o.dst)}" for o in outs)
-        stubs.append(rewriter.parse(f"WITH {REF.format(i)} AS (SELECT {columns}) SELECT 1", side)[0])
+        stubs.append((REF.format(i), [o.src if side == "real" else o.dst for o in outs]))
+    if incremental:
+        stubs.append((THIS, this or []))
     if stubs:
-        ctes = [s.args["with_"].expressions[0] for s in stubs]
+        ctes = []
+        for name, columns in stubs:
+            body = ", ".join(f"NULL AS {_quote(c)}" for c in columns)
+            ctes.append(
+                rewriter.parse(f"WITH {name} AS (SELECT {body}) SELECT 1", side)[0]
+                .args["with_"]
+                .expressions[0]
+            )
         existing = _with(tree)
         if existing is None:
             tree.set("with_", exp.With(expressions=ctes))
@@ -176,26 +228,29 @@ def _quote(name: str) -> str:
 
 
 def _unstub(
-    rewriter: Rewriter, text: str, side: Side, columns: list[list[str]], sources: list[tuple[str, str]]
+    rewriter: Rewriter,
+    text: str,
+    side: Side,
+    stubs: list[tuple[str, list[str]]],
+    sources: list[tuple[str, str]],
 ) -> exp.Expression:
     """Remove the stubs (the first CTEs) and put placeholders where they and the sources are used.
 
-    `columns` holds the names each stub must expose: a stub alias may have been given a pseudonym where the
-    model itself keeps its column name, so references to it are renamed to the model's own names.
+    `stubs` gives each stub's placeholder and the names it must expose: a stub alias may have been given a
+    pseudonym where the model keeps its column name, so references to it are renamed to the model's names.
     """
     tree = rewriter.parse(text, side)[0]
-    names: list[str] = []
-    if columns:
+    names: dict[str, str] = {}
+    if stubs:
         existing = _with(tree)
-        stubs, rest = existing.expressions[: len(columns)], existing.expressions[len(columns) :]
-        names = [s.alias_or_name.lower() for s in stubs]
+        found, rest = existing.expressions[: len(stubs)], existing.expressions[len(stubs) :]
         renames: dict[str, str] = {}
-        for stub, wanted_names in zip(stubs, columns, strict=True):
+        for stub, (placeholder, wanted_names) in zip(found, stubs, strict=True):
+            names[stub.alias_or_name.lower()] = placeholder
             got = [p.alias_or_name for p in stub.this.expressions]
             for have, want in zip(got, wanted_names, strict=True):
-                if have.lower() != want.lower():
-                    if renames.setdefault(have.lower(), want) != want:
-                        raise UnsupportedSQLError("two referenced models expose clashing column names")
+                if have.lower() != want.lower() and renames.setdefault(have.lower(), want) != want:
+                    raise UnsupportedSQLError("two referenced models expose clashing column names")
         if rest:
             existing.set("expressions", rest)
         else:
@@ -207,7 +262,7 @@ def _unstub(
     for table in list(tree.find_all(exp.Table)):
         db = table.args.get("db")
         if not db and table.name.lower() in names:
-            table.set("this", exp.to_identifier(REF.format(names.index(table.name.lower()))))
+            table.set("this", exp.to_identifier(names[table.name.lower()]))
         elif db and (db.name.lower(), table.name.lower()) in wanted:
             table.set("db", None)
             table.set("this", exp.to_identifier(SRC.format(wanted[(db.name.lower(), table.name.lower())])))
@@ -231,13 +286,15 @@ def _source_names(rewriter: Rewriter, sources: list[tuple[str, str]], forward: b
     return out
 
 
-def _config(configs: list[dict[str, Any]], outputs: dict[str, str]) -> str:
-    """`outputs` maps the model's output column names to their translation (for unique_key)."""
+def _config(configs: list[dict[str, Any]], outputs: dict[str, str] | None) -> str:
+    """`outputs` maps output columns to their translation (for unique_key); None keeps the values."""
     lines = []
     for config in configs:
         parts = []
         for key, value in config.items():
-            if key in CONFIG_VALUES:
+            if outputs is None:
+                pass
+            elif key in CONFIG_VALUES:
                 if value not in CONFIG_VALUES[key]:
                     raise UnsupportedSQLError(f"config {key} has an unsupported value")
             elif key == "unique_key":
@@ -255,35 +312,82 @@ def _config(configs: list[dict[str, Any]], outputs: dict[str, str]) -> str:
     return "\n".join(lines) + ("\n\n" if lines else "")
 
 
-def _render(
-    rewriter: Rewriter, tree: exp.Expression, side: Side, refs: list[str], sources: list[tuple[str, str]]
+def _assemble(
+    rewriter: Rewriter,
+    side: Side,
+    base: exp.Expression,
+    incremental: exp.Expression | None,
+    refs: list[str],
+    sources: list[tuple[str, str]],
 ) -> str:
-    text = rewriter._render(tree, side)
+    """Render the model; the incremental variant must be the base one plus a filter, written as the block."""
+    block = ""
+    if incremental is not None:
+        base_where, inc_where = base.args.get("where"), incremental.args.get("where")
+        if inc_where is None:
+            raise UnsupportedSQLError("the is_incremental() block must add a filter")
+        if base_where is None:
+            keyword, extra = "WHERE", inc_where.this
+        elif isinstance(inc_where.this, exp.And) and inc_where.this.left == base_where.this:
+            keyword, extra = "AND", inc_where.this.right
+        else:
+            raise UnsupportedSQLError("the is_incremental() block must add one filter to the WHERE clause")
+        check = incremental.copy()
+        check.set("where", base_where.copy() if base_where is not None else None)
+        if check != base:
+            raise UnsupportedSQLError("the is_incremental() block may only add a filter")
+        base = base.copy()
+        if base_where is None:
+            base.set("where", exp.Where(this=exp.column(MARK)))
+        else:
+            base.args["where"].set("this", exp.And(this=base_where.this.copy(), expression=exp.column(MARK)))
+        block = f"{{% if is_incremental() %}}\n{keyword} {rewriter._render(extra, side)}\n{{% endif %}}"
+    text = rewriter._render(base, side)
+    if block:
+        text, count = re.subn(rf"\s*\b(WHERE|AND)\s+{MARK}\b", lambda m: "\n" + block, text)
+        if count != 1:
+            raise UnsupportedSQLError("the is_incremental() block cannot be placed back")
 
     def put(match: re.Match[str]) -> str:
+        if match.group(1) == "this":
+            return "{{ this }}"
         i = int(match.group(2))
         if match.group(1) == "ref":
             return f"{{{{ ref('{refs[i]}') }}}}"
         return f"{{{{ source('{sources[i][0]}', '{sources[i][1]}') }}}}"
 
-    return PLACEHOLDER.sub(put, text)
+    return PLACEHOLDER.sub(put, text).rstrip() + "\n"
+
+
+def _translate(rewriter: Rewriter, text: str, side: Side) -> str:
+    """One direction: real to fake (side `real`) or fake to real (side `fake`)."""
+    template = parse(text)
+    models = Models(rewriter)
+    other: Side = "fake" if side == "real" else "real"
+    step = rewriter._forward_one if side == "real" else rewriter._reverse_one
+    if side == "real":
+        refs = [rewriter.file_name(m) for m in template.refs]
+        ref_columns = [[o.dst for o in models.outputs(models.real_name(m, "real"))] for m in template.refs]
+    else:
+        real_refs = [models.real_name(m, "fake") for m in template.refs]
+        refs = real_refs
+        ref_columns = [[o.src for o in models.outputs(m)] for m in real_refs]
+    sources = _source_names(rewriter, template.sources, side == "real")
+    stubs = [(REF.format(i), c) for i, c in enumerate(ref_columns)]
+    tree = stubbed(rewriter, template, side, models)
+    before = [p.alias_or_name for p in tree.selects]
+    base = _unstub(rewriter, step(tree), other, stubs, sources)
+    incremental = None
+    if template.incremental is not None:
+        own = _own_outputs(rewriter, template, side, models)
+        tree = stubbed(rewriter, template, side, models, True, [o.src for o in own])
+        incremental = _unstub(rewriter, step(tree), other, [*stubs, (THIS, [o.dst for o in own])], sources)
+    outputs = dict(zip((b.lower() for b in before), (p.alias_or_name for p in base.selects), strict=False))
+    return _config(template.configs, outputs) + _assemble(rewriter, other, base, incremental, refs, sources)
 
 
 def forward(rewriter: Rewriter, text: str) -> str:
-    template = parse(text)
-    models = Models(rewriter)
-    tree = stubbed(rewriter, template, "real", models)
-    before = [p.alias_or_name for p in tree.selects]
-    fake_sql = rewriter._forward_one(tree)
-    fake_refs = [rewriter.file_name(m) for m in template.refs]
-    fake_sources = _source_names(rewriter, template.sources, True)
-    columns = [[o.dst for o in models.outputs(m)] for m in template.refs]
-    out_tree = _unstub(rewriter, fake_sql, "fake", columns, fake_sources)
-    outputs = dict(
-        zip((b.lower() for b in before), (p.alias_or_name for p in out_tree.selects), strict=False)
-    )
-    out = _config(template.configs, outputs) + _render(rewriter, out_tree, "fake", fake_refs, fake_sources)
-    out = out.rstrip() + "\n"
+    out = _translate(rewriter, text, "real")
     # The template layer is checked too: back to real names, it must give the canonical original.
     if reverse(rewriter.scratch(), out) != normalize(rewriter, text):
         raise UnsupportedSQLError("the dbt model does not survive the round trip")
@@ -292,45 +396,39 @@ def forward(rewriter: Rewriter, text: str) -> str:
 
 
 def reverse(rewriter: Rewriter, text: str) -> str:
-    template = parse(text)
-    models = Models(rewriter)
-    real_refs = [models.real_name(m, "fake") for m in template.refs]
-    tree = stubbed(rewriter, template, "fake", models)
-    before = [p.alias_or_name for p in tree.selects]
-    real_sql = rewriter._reverse_one(tree)
-    real_sources = _source_names(rewriter, template.sources, False)
-    columns = [[o.src for o in models.outputs(m)] for m in real_refs]
-    out_tree = _unstub(rewriter, real_sql, "real", columns, real_sources)
-    outputs = dict(
-        zip((b.lower() for b in before), (p.alias_or_name for p in out_tree.selects), strict=False)
-    )
-    out = _config(template.configs, outputs) + _render(rewriter, out_tree, "real", real_refs, real_sources)
-    return out.rstrip() + "\n"
+    return _translate(rewriter, text, "fake")
 
 
 def normalize(rewriter: Rewriter, text: str, side: Side = "real") -> str:
     template = parse(text)
-    sql = template.sql
-    for i, (source, table) in enumerate(template.sources):
-        sql = sql.replace(SRC.format(i), f"{source}.{table}")
-    tree = _unstub(rewriter, rewriter._render(rewriter.parse(sql, side)[0], side), side, [], template.sources)
-    configs = "\n".join(
-        "{{ config(" + ", ".join(f"{k}={v!r}" for k, v in c.items()) + ") }}" for c in template.configs
-    )
-    configs += "\n\n" if configs else ""
-    return (configs + _render(rewriter, tree, side, template.refs, template.sources)).rstrip() + "\n"
+
+    def tree(incremental: bool) -> exp.Expression:
+        sql = template.variant(incremental)
+        for i, (source, table) in enumerate(template.sources):
+            sql = sql.replace(SRC.format(i), f"{source}.{table}")
+        return _unstub(
+            rewriter, rewriter._render(rewriter.parse(sql, side)[0], side), side, [], template.sources
+        )
+
+    incremental = tree(True) if template.incremental is not None else None
+    body = _assemble(rewriter, side, tree(False), incremental, template.refs, template.sources)
+    return _config(template.configs, None) + body
 
 
 def analyze(rewriter: Rewriter, text: str, side: Side) -> list[Statement]:
-    tree = stubbed(rewriter, parse(text), side, Models(rewriter))
+    template, models = parse(text), Models(rewriter)
+    this = None
+    if template.incremental is not None:
+        this = [o.src for o in _own_outputs(rewriter, template, side, models)]
+    tree = stubbed(rewriter, template, side, models, template.incremental is not None, this)
     direction = "forward" if side == "real" else "reverse"
     return [Resolver(rewriter.config, direction, rewriter._scratch()).run(tree)]
 
 
 def executable(text: str) -> str:
-    """Mock SQL of a fake model, for DuckDB: refs read the model views, sources their tables."""
+    """Mock SQL of a fake model for DuckDB, as a full refresh: refs read the model views."""
     template = parse(text)
-    sql = template.sql
+    sql = template.variant(False)
     for i, name in enumerate(template.refs):
         sql = sql.replace(REF.format(i), f'{VIEWS}."{name}"')
     for i, (source, table) in enumerate(template.sources):

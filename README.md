@@ -137,8 +137,10 @@ Query files may be dbt models: `{{ ref('model') }}`, `{{ source('schema', 'table
 `{{ config(...) }}` (`materialized`, `unique_key`, `incremental_strategy`, `on_schema_change`) are translated.
 A ref reads the output columns of the model it names, from that model's own file (the file stem is the model
 name), and becomes `{{ ref('<pseudonym>') }}`; a source becomes `{{ source('<fake schema>', '<fake table>') }}`,
-so the source name must be the schema name. Jinja comments are dropped. Any other Jinja (`{% if
-is_incremental() %}`, `{{ this }}`, `var()`, macros) is refused.
+so the source name must be the schema name. Jinja comments are dropped. Incremental models are supported when the `{% if is_incremental() %}` block adds
+one filter to the WHERE clause (`WHERE ...` or `AND ...`), with `{{ this }}` inside it: both versions of the
+model are translated and the block is written back around the translated filter. Any other Jinja (`var()`,
+macros, other blocks) is refused.
 
 ```yaml
 queries: ["dbt_project/models/**/*.sql"]

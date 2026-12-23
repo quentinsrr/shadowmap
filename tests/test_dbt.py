@@ -88,3 +88,59 @@ def test_dbt_project_end_to_end(project):  # noqa: F811
     run("review", "-w", ws, "--apply", "--yes")
     assert "COUNT(DISTINCT o.id_commande)" in (private / "models" / "clients_platine.sql").read_text()
     assert "/" in run("coverage")
+
+
+INCREMENTAL = (
+    "{{ config(materialized='incremental', unique_key='id_commande') }}\n"
+    "select id_commande, id_client, passee_le from {{ source('boutique_prod', 'tbl_commandes') }}\n"
+    "where statut_commande <> 'ANNULEE'\n"
+    "{% if is_incremental() %}\n"
+    "  and passee_le > (select max(passee_le) from {{ this }})\n"
+    "{% endif %}"
+)
+
+
+def test_incremental_models_round_trip():
+    r = rewriter({**MODELS, "orders_inc": INCREMENTAL})
+    fake = r.forward(INCREMENTAL)
+    assert "{% if is_incremental() %}\nAND" in fake and "{{ this }}" in fake and "{% endif %}" in fake
+    for real in ("id_commande", "passee_le", "ANNULEE", "tbl_commandes"):
+        assert real not in fake
+    back = r.reverse(fake)
+    assert "{% if is_incremental() %}\nAND passee_le > (" in back and "FROM {{ this }}" in back
+    assert "unique_key='id_commande'" in back
+    no_where = INCREMENTAL.replace("where statut_commande <> 'ANNULEE'\n", "").replace(
+        "  and passee_le", "  where passee_le"
+    )
+    fake = r.forward(no_where)
+    assert "{% if is_incremental() %}\nWHERE" in fake
+    assert "{% if is_incremental() %}\nWHERE passee_le" in r.reverse(fake)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "group by id_commande",
+        "where passee_le > (select max(passee_le) from {{ this }})",  # a second WHERE
+        "or passee_le > (select max(passee_le) from {{ this }})",
+        "and passee_le > (select max(nope) from {{ this }})",
+    ],
+)
+def test_incremental_blocks_that_are_not_one_filter_are_refused(block):
+    text = INCREMENTAL.replace("  and passee_le > (select max(passee_le) from {{ this }})", block)
+    with pytest.raises((UnsupportedSQLError, UnknownIdentifierError)):
+        rewriter({**MODELS, "x": text}).forward(text)
+
+
+def test_incremental_model_runs_on_mocks(project):  # noqa: F811
+    private = project / "private"
+    (private / "models").mkdir()
+    (private / "models" / "orders_inc.sql").write_text(INCREMENTAL)
+    cfg = private / "shadowmap.yaml"
+    cfg.write_text(
+        cfg.read_text().replace('queries: ["sql/*.sql"]', 'queries: ["sql/*.sql", "models/*.sql"]')
+    )
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    fake = ws / "sql" / f"{rewriter().file_name('orders_inc')}.sql"
+    assert "PASS  execution" in run("validate", "-w", ws, fake)
