@@ -107,6 +107,9 @@ def _type(kind: exp.DataType, where: str, notes: list[str]) -> str:
     if this in APPROXIMATE:
         notes.append(f"{where}: {kind.sql()} becomes TIMESTAMP (time zone dropped)")
         return APPROXIMATE[this]
+    if this in (T.JSON, T.JSONB):
+        notes.append(f"{where}: {kind.sql()} becomes JSON, declare its keys under `keys` to query them")
+        return "JSON"
     if this in (T.DECIMAL, T.BIGDECIMAL):
         params = [int(p.name) for p in kind.expressions if p.name.isdigit()]
         if not params:
