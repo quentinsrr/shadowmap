@@ -11,7 +11,7 @@
 
 ### Changed
 - A folder or a missing file given as a query file gets a clear error instead of an OS error.
-- An unknown column, table, JSON key, dbt ref, or MongoDB field or collection (agent side) suggests a close name of the same side (real names for real SQL, fake names for the agent).
+- An unknown column, table, function, JSON key, dbt ref, or MongoDB field or collection (agent side) suggests a close name of the same side (real names for real SQL, fake names for the agent).
 - `generate` says why a table with `rows: 0` is empty. The workspace guide asks for new queries in `sql/`.
 - `init` says its mapping is an example; `generate` notes when no query goes to the agent; `slice` suggests a
   close name of the same side.
