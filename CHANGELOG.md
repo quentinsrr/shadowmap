@@ -27,7 +27,8 @@
 
 ### Reliability
 - Checked on real engines in throwaway containers: on PostgreSQL 17, 2,000 random queries and 400 JSON path
-  queries return the same rows before and after the round trip; on Oracle 23ai, `JSON_VALUE` queries do too;
+  queries return the same rows before and after the round trip; on Oracle 23ai, 1,000 random queries and
+  `JSON_VALUE` queries do too;
   on MongoDB 7, 1,000 random queries give the same documents on real names and on their translation.
 - The injection fuzz covers Oracle and reverses every query it accepts.
 
