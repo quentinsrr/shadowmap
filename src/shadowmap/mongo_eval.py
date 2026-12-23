@@ -350,7 +350,12 @@ def evaluate(e: Any, doc: Any, variables: dict[str, Any]) -> Any:
     if len(e) == 1 and next(iter(e)).startswith("$"):
         op, arg = next(iter(e.items()))
         return _operator(op, arg, doc, variables)
-    return {k: evaluate(v, doc, variables) for k, v in e.items()}
+    # A field path to a missing field leaves its key out, as MongoDB does ({s: "$absent"} gives {}).
+    return {k: evaluate(v, doc, variables) for k, v in e.items() if not _absent(v, doc)}
+
+
+def _absent(e: Any, doc: Any) -> bool:
+    return isinstance(e, str) and e.startswith("$") and not e.startswith("$$") and get(doc, e[1:]) is _MISSING
 
 
 def _operator(op: str, arg: Any, doc: Any, variables: dict[str, Any]) -> Any:
@@ -434,6 +439,28 @@ def _accumulate(op: str, arg: Any, docs: list[Any], variables: dict[str, Any] | 
 
 
 # ---- stages ---------------------------------------------------------------------------------------
+def _include(src: Any, parts: list[str], dst: dict) -> None:
+    """MongoDB inclusion of a dotted path: a parent document stays, even empty; arrays keep their
+    sub-documents, projected one by one, and drop plain values."""
+    if not isinstance(src, dict) or parts[0] not in src:
+        return
+    value = src[parts[0]]
+    if len(parts) == 1:
+        dst[parts[0]] = json.loads(json.dumps(value))
+    elif isinstance(value, dict):
+        target = dst.get(parts[0])
+        if not isinstance(target, dict):
+            target = dst[parts[0]] = {}
+        _include(value, parts[1:], target)
+    elif isinstance(value, list):
+        items = [x for x in value if isinstance(x, dict)]
+        target = dst.get(parts[0])
+        if not (isinstance(target, list) and len(target) == len(items)):
+            target = dst[parts[0]] = [{} for _ in items]
+        for item, out in zip(items, target, strict=True):
+            _include(item, parts[1:], out)
+
+
 def _project(docs: list[dict], spec: dict, variables: dict[str, Any] | None = None) -> list[dict]:
     flags = [v for k, v in spec.items() if v in (0, 1, True, False) and k != "_id"]
     excluding = bool(flags) and not any(flags)
@@ -448,17 +475,17 @@ def _project(docs: list[dict], spec: dict, variables: dict[str, Any] | None = No
             new = {}
             if spec.get("_id", 1) not in (0, False) and "_id" in doc:
                 new["_id"] = doc["_id"]
+            # MongoDB writes included fields in the document's order, then computed ones in the spec's.
+            included = [k for k, v in spec.items() if v in (1, True) and k != "_id"]
+            for field in doc:
+                for k in included:
+                    if k.split(".")[0] == field:
+                        _include(doc, k.split("."), new)
             for k, v in spec.items():
-                if k == "_id" and v in (0, 1, True, False):
+                if v in (0, 1, True, False) or _absent(v, doc):
                     continue
-                if v in (1, True):
-                    value = get(doc, k)
-                    if value is not _MISSING:
-                        _set(new, k, value)
-                elif v not in (0, False):
-                    value = evaluate(v, doc, variables or {})
-                    if value is not _MISSING:
-                        _set(new, k, value)
+                if (value := evaluate(v, doc, variables or {})) is not _MISSING:
+                    _set(new, k, value)
         out.append(new)
     return out
 

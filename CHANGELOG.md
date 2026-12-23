@@ -9,6 +9,9 @@
 - Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed
+- MongoDB mock engine, checked against MongoDB 7: nested inclusions keep an empty parent and project arrays
+  of sub-documents, absent fields leave their key out of `$project` and `$group` keys, and included fields
+  come first in document order.
 - Forward translation also checks that the way back is writable in the real dialect: an Oracle query with
   `->>` was accepted, then its unchanged workspace file could not be reversed.
 - `AGENTS.md` tells the agent to read JSON keys with `JSON_VALUE` when a JSON column lives in Oracle: `->>`

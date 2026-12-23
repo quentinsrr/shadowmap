@@ -446,3 +446,22 @@ def test_sibling_changes_saved_together_keep_the_new_parent(tmp_path, parent_fir
     columns = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"]
     fakes = {c["real"]: c["fake"] for c in columns}
     assert fakes["site.city"] == "place.town" and fakes["site.region"] == "place.zone"
+
+
+def test_engine_matches_mongodb_on_projection_and_missing_fields(tmp_path):
+    """Checked against MongoDB 7: parents stay even empty, absent fields leave their key out."""
+    from shadowmap.mongo_eval import Engine
+
+    path = tmp_path / "mongo" / "db" / "c.jsonl"
+    path.parent.mkdir(parents=True)
+    docs = [{"_id": 1, "a": 2, "site": {"floor": 1}, "items": [{"x": 1, "y": 2}, 3]}, {"_id": 2, "a": 5}]
+    path.write_text("\n".join(json.dumps(d) for d in docs))
+    engine = Engine(tmp_path)
+    got = engine.run({"collection": "c", "aggregate": [
+        {"$project": {"up": {"$add": ["$a", 1]}, "site.region": 1, "items.x": 1, "gone": "$nothing"}}]})  # fmt: skip
+    assert got == [{"_id": 1, "site": {}, "items": [{"x": 1}], "up": 3}, {"_id": 2, "up": 6}]
+    assert list(got[0]) == ["_id", "site", "items", "up"]  # included fields first, in document order
+    groups = engine.run(
+        {"collection": "c", "aggregate": [{"$group": {"_id": {"f": "$site.floor", "a": "$a"}}}]}
+    )
+    assert {json.dumps(g["_id"], sort_keys=True) for g in groups} == {'{"a": 2, "f": 1}', '{"a": 5}'}
