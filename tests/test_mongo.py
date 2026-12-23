@@ -465,3 +465,11 @@ def test_engine_matches_mongodb_on_projection_and_missing_fields(tmp_path):
         {"collection": "c", "aggregate": [{"$group": {"_id": {"f": "$site.floor", "a": "$a"}}}]}
     )
     assert {json.dumps(g["_id"], sort_keys=True) for g in groups} == {'{"a": 2, "f": 1}', '{"a": 5}'}
+
+
+def test_engine_strings_like_mongodb():
+    """Checked against MongoDB 7: $toString(42.0) is "42", $toString(true) is "true"."""
+    from shadowmap.mongo_eval import evaluate
+
+    cases = [{"$toString": 42.0}, {"$toString": True}, {"$toUpper": 1.5}, {"$toString": False}]
+    assert [evaluate(e, {}, {}) for e in cases] == ["42", "true", "1.5", "false"]

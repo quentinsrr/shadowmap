@@ -229,6 +229,15 @@ def _date(v: Any) -> datetime | None:
     raise QueryError("a date operator got a non-date")
 
 
+def _text(v: Any) -> str:
+    """MongoDB's string of a value: 42.0 is "42", True is "true"."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
 def _arith(fn: Callable[..., Any]) -> Callable[[list], Any]:
     def run(args: list) -> Any:
         values = [_num(a) for a in args]
@@ -267,9 +276,9 @@ SIMPLE: dict[str, Callable[[list], Any]] = {
     "$not": lambda a: not _truthy(a[0]),
     "$in": lambda a: any(_cmp(a[0], v) == 0 for v in a[1] or []),
     "$concat": lambda a: None if any(v is None or v is _MISSING for v in a) else "".join(a),
-    "$toLower": lambda a: "" if a[0] in (None, _MISSING) else str(a[0]).lower(),
-    "$toUpper": lambda a: "" if a[0] in (None, _MISSING) else str(a[0]).upper(),
-    "$toString": lambda a: None if a[0] in (None, _MISSING) else str(a[0]),
+    "$toLower": lambda a: "" if a[0] in (None, _MISSING) else _text(a[0]).lower(),
+    "$toUpper": lambda a: "" if a[0] in (None, _MISSING) else _text(a[0]).upper(),
+    "$toString": lambda a: None if a[0] in (None, _MISSING) else _text(a[0]),
     "$strLenCP": lambda a: len(a[0]),
     "$substrCP": lambda a: a[0][a[1] : a[1] + a[2]],
     "$size": lambda a: len(a[0]) if isinstance(a[0], list) else _raise("$size needs an array"),
