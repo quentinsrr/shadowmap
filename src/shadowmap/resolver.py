@@ -451,11 +451,14 @@ class Resolver:
         if db:
             key = self.by_schema.get((db.name.lower(), name.lower()))
             if key is None:
-                raise UnknownIdentifierError(f"table {db.name}.{name} is not declared in the mapping")
+                close = _hint(f"{db.name}.{name}".lower(), [f"{s}.{t}" for s, t in self.by_schema])
+                raise UnknownIdentifierError(f"table {db.name}.{name} is not declared in the mapping" + close)
         else:
             keys = self.by_name.get(name.lower(), [])
             if not keys:
-                raise UnknownIdentifierError(f"table {name!r} is not declared in the mapping")
+                raise UnknownIdentifierError(
+                    f"table {name!r} is not declared in the mapping" + _hint(name.lower(), self.by_name)
+                )
             if len(keys) > 1:
                 raise AmbiguousIdentifierError(f"table {name!r} exists in several schemas, qualify it")
             key = keys[0]

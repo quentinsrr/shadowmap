@@ -261,3 +261,6 @@ def test_an_unknown_column_suggests_a_close_name_of_the_same_side():
     with pytest.raises(UnknownIdentifierError, match="did you mean 'email'") as err:
         rewriter.reverse("SELECT c.emial FROM shop.customers c")
     assert "courriel" not in str(err.value)
+    with pytest.raises(UnknownIdentifierError, match="did you mean 'shop.customers'") as err:
+        rewriter.reverse("SELECT 1 FROM shop.customer")
+    assert "tbl_clients" not in str(err.value)
