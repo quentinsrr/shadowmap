@@ -224,6 +224,8 @@ def coverage(
     if details:
         for f in result.failures:
             typer.echo(f"\n{f.path}\n  {f.kind}: {f.message}", err=True)
+    elif result.failures:
+        typer.echo("(--details names each file and its message: private, real names)", err=True)
     if result.failures:
         raise typer.Exit(1)
 
