@@ -251,6 +251,10 @@ side must never run inside the agent.**
 | `shadowmap agent -w workspace -- <agent>` | the agent | its own tools, on the workspace only |
 | Either | either | `validate`, `serve-mcp` (fake names only, warnings name nothing) |
 
+Errors given to the agent name only what it may see: an unknown name gets a close fake name as a hint, and a
+failure that happens on the real side (the round-trip check, a referenced dbt model) is reported without its
+message, which could quote real names. Every answer also goes through the leak guard.
+
 Real-side commands refuse to start when they detect an agent session: list the variables your agent sets in its
 commands under `agent.markers` in the mapping, or in `SHADOWMAP_AGENT_MARKERS` (needed for `init`, which runs
 without a mapping). This prevents accidents; it is not a security boundary.
