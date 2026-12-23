@@ -227,3 +227,22 @@ def test_json_paths_by_dialect(json_config, dialect, sql, translated):
     fake = rewriter.forward(sql)
     assert "address" in fake and not LeakGuard(json_config).scan_text(fake)
     assert "adresse" in rewriter.reverse(fake)
+
+
+def test_an_unknown_json_key_suggests_a_close_one_of_the_same_side(raw):
+    from shadowmap.config import ShadowConfig
+    from shadowmap.errors import UnknownIdentifierError
+    from shadowmap.rewriter import Rewriter
+
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {
+            "real": "profil",
+            "fake": "profile",
+            "type": "JSON",
+            "keys": {"adresse": "address", "adresse.ville": "address.city"},
+        }
+    )
+    rewriter = Rewriter(ShadowConfig.model_validate(raw))
+    with pytest.raises(UnknownIdentifierError, match="did you mean 'city'") as err:
+        rewriter.reverse("SELECT c.profile->'address'->>'cty' FROM shop.customers c")
+    assert "ville" not in str(err.value)

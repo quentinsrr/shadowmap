@@ -746,7 +746,11 @@ class Resolver:
                 raise UnsupportedSQLError(f"JSON path part {part.key} is not supported")
             prefix = (*prefix, part.this)
             if prefix not in keys:
-                raise UnknownIdentifierError("a JSON key is not declared under `keys` of its column")
+                siblings = [k[-1] for k in keys if k[:-1] == prefix[:-1]]
+                raise UnknownIdentifierError(
+                    "a JSON key is not declared under `keys` of its column"
+                    + _hint(prefix[-1].lower(), siblings)
+                )
             part.set("this", keys[prefix][-1])
         return prefix
 
