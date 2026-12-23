@@ -315,7 +315,8 @@ rewriter still translates such names.
   queries embedded in Python or other code are not.
 - **Scale**: measured on a fictional mapping of 1,000 tables and 30,000 columns: validation 1 s, a query
   translation 5 ms, a leak scan about 6 MB/s even on text dense with real names. A mock database of 300 tables
-  builds in about 2 s, a table of 200,000 rows and 10 columns in about 4 s.
+  builds in about 2 s, one of 2,000 tables (20 columns, 50 rows each) in about 7 s, a table of 200,000 rows
+  and 10 columns in about 4 s.
 - **Synthetic data**: simple independent distributions, no correlation between columns, no foreign key cycles
   between tables, rows held in memory.
 - **DDL import**: repairs incomplete dumps instead of failing (a referenced column becomes unique, a foreign key
