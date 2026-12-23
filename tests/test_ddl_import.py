@@ -31,7 +31,7 @@ def test_pg_dump_is_drafted():
     assert absences["matricule"]["references"] == "rh.agents.matricule"
     notes = "\n".join(draft.notes)
     assert "time zone dropped" in notes and "JSONB" in notes and "ignored" in notes
-    assert absences["notes"]["type"] == "JSON"
+    assert agents["notes"]["type"] == "JSON"
 
 
 def test_yaml_is_a_valid_config_without_ddl_noise():
