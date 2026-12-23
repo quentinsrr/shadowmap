@@ -149,6 +149,7 @@ undeclared key, a path built at run time, an array index inside `#>`/`#>>` is re
 mock database fills each JSON value with the fake keys. Checked on PostgreSQL 17 (400 random queries mixing these
 forms) and on Oracle 23ai (`JSON_VALUE`): same rows after the round trip. `JSON_QUERY` is refused: DuckDB has no
 function that returns the same values.
+MySQL and SQLite `->>` / `json_extract` paths are translated too; on BigQuery and Snowflake JSON paths are refused.
 
 ### dbt models
 
