@@ -40,7 +40,16 @@ TEMPLATES = [
     "SELECT CAST(id_client AS VARCHAR) || '{x}' FROM boutique_prod.tbl_clients",
     "SELECT id_client FROM boutique_prod.tbl_clients WHERE segment_fidelite IN ('{x}', 'PLATINE')",
     "SELECT ROW_NUMBER() OVER {x} FROM boutique_prod.tbl_clients WINDOW {x} AS (ORDER BY id_client)",
+    "SELECT c.profil->>'{x}' FROM boutique_prod.tbl_clients c",
+    "SELECT c.profil->'adresse'->>'{x}' FROM boutique_prod.tbl_clients c",
+    "SELECT c.profil->>'$.adresse.{x}' FROM boutique_prod.tbl_clients c",
+    "SELECT JSON_VALUE(c.profil, '$.{x}') FROM boutique_prod.tbl_clients c",
+    "SELECT c.profil->>'canal_prefere' AS {x} FROM boutique_prod.tbl_clients c",
 ]
+JSON_COLUMN = {
+    "real": "profil", "fake": "profile", "type": "JSON",
+    "keys": {"adresse": "address", "adresse.ville": "address.city", "canal_prefere": "channel"},
+}  # fmt: skip
 
 
 def _words(config):
@@ -63,7 +72,11 @@ def _spell(rng, word):
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_injected_real_names_never_pass(config, dialect):
+def test_injected_real_names_never_pass(raw, dialect):
+    from shadowmap.config import ShadowConfig
+
+    raw["schemas"][0]["tables"][0]["columns"].append(JSON_COLUMN)
+    config = ShadowConfig.model_validate(raw)
     rng = random.Random(dialect)
     words = _words(config)
     guard = LeakGuard(config)
