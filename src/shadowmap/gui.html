@@ -613,7 +613,7 @@ views.mapping = async () => {
     const out = new Map(), seen = new Map();
     for (const r of rows) {
       const v = r.value.trim();
-      const nested = r.kind === "column" && r.database === "mongodb" && v.split(".").every(p => NAME.test(p));
+      const nested = ((r.kind === "column" && r.database === "mongodb") || r.kind === "json key") && v.split(".").every(p => NAME.test(p));
       if (!nested && !(r.kind === "env" ? ENV_NAME : NAME).test(v)) out.set(r, r.kind === "env" ? "letters, digits and _ only" : "lower case letters, digits and _ only");
       const key = r.kind + "|" + r.scope + "|" + v.toLowerCase();
       if (seen.has(key)) { out.set(r, "used twice in the same place"); out.set(seen.get(key), "used twice in the same place"); }
@@ -694,7 +694,7 @@ views.mapping = async () => {
   };
   const search = el("input", { type: "search", placeholder: "Search real or fake names", value: mapSearch, oninput: () => { mapSearch = search.value.toLowerCase(); render(); } });
   const kinds = el("select", { "aria-label": "kind", onchange: () => { mapKind = kinds.value; render(); } },
-    el("option", { value: "" }, "All kinds"), ["schema", "table", "column", "env", "function"].filter(k => rows.some(r => r.kind === k)).map(k => el("option", { value: k }, k)));
+    el("option", { value: "" }, "All kinds"), ["schema", "table", "column", "json key", "env", "function"].filter(k => rows.some(r => r.kind === k)).map(k => el("option", { value: k }, k)));
   kinds.value = mapKind;
   const schemaNames = [...new Set(rows.filter(r => r.schema).map(r => r.schema))];
   if (mapSchema && !schemaNames.includes(mapSchema)) mapSchema = "";

@@ -118,3 +118,28 @@ def test_renaming_in_the_page_keeps_the_keys(raw, tmp_path):
     mapping.rename([{"path": row["path"], "fake": "prefs"}], mapping.read()[1])
     column = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]
     assert column["fake"] == "prefs" and column["keys"] == {"canal": "channel"}
+
+
+def test_json_keys_are_rows_of_the_page(raw, tmp_path):
+    import yaml
+
+    from shadowmap.mapping_file import MappingFile
+
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {"real": "profil", "fake": "profile", "type": "JSON",
+         "keys": {"adresse": "address", "adresse.ville": "address.city", "canal": "channel"}}
+    )  # fmt: skip
+    path = tmp_path / "shadowmap.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    mapping = MappingFile(path)
+    keys = {r["real"]: r for r in mapping.rows()["rows"] if r["kind"] == "json key"}
+    assert set(keys) == {"adresse", "adresse.ville", "canal"}
+    assert keys["canal"]["scope"] == "boutique_prod.tbl_clients.profil"
+    mapping.rename([{"path": keys["adresse"]["path"], "fake": "place"}], mapping.read()[1])
+    saved = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]["keys"]
+    assert saved == {"adresse": "place", "adresse.ville": "place.city", "canal": "channel"}
+    csv = mapping.export_csv().replace("canal,channel", "canal,via")
+    assert mapping.import_csv(csv, mapping.read()[1]) == 1
+    assert (
+        yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]["keys"]["canal"] == "via"
+    )

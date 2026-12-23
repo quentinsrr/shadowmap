@@ -149,6 +149,9 @@ class MappingFile:
                 for k, column in enumerate(table.get("columns") or []):
                     where = ["schemas", i, "tables", j, "columns", k]
                     add("column", where, column, f"{schema.get('real')}.{table.get('real')}", schema)
+                    for real, fake in (column.get("keys") or {}).items():
+                        scope = f"{schema.get('real')}.{table.get('real')}.{column.get('real')}"
+                        add("json key", [*where, "keys", real], {"real": real, "fake": fake}, scope, schema)
         for real, fake in (doc.get("functions") or {}).items():
             rows.append(
                 {
@@ -173,14 +176,21 @@ class MappingFile:
                 if not isinstance(path, list) or not path or not isinstance(fake, str):
                     raise ConfigError(f"invalid change {item!r}")
                 node = doc
+                in_dict = path[0] == "functions" or (len(path) > 2 and path[-2] == "keys")
                 try:
-                    for step in path[:-1] if path[0] == "functions" else path:
+                    for step in path[:-1] if in_dict else path:
                         node = node[step]
                 except (KeyError, IndexError, TypeError) as e:
                     raise ConfigError(f"no mapping entry at {path!r}") from e
-                if path[0] == "functions":
-                    if path[-1] not in node:
+                if in_dict:
+                    if not isinstance(node, dict) or path[-1] not in node:
                         raise ConfigError(f"no mapping entry at {path!r}")
+                    old = str(node[path[-1]])
+                    if path[0] != "functions":
+                        # Nested keys share their parent's fake name: renaming the parent renames them.
+                        for key, value in list(node.items()):
+                            if str(value).startswith(old + "."):
+                                node[key] = fake + str(value)[len(old) :]
                     node[path[-1]] = fake
                 elif isinstance(node, dict) and "fake" in node:
                     _follow_prefix(doc, path, str(node["fake"]), fake)
