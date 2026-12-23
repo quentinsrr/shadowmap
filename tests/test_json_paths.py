@@ -1,0 +1,120 @@
+"""JSON keys are names: they are translated through the `keys` of their column, or refused."""
+
+import duckdb
+import pytest
+
+from shadowmap.config import ShadowConfig
+from shadowmap.env_guard import LeakGuard
+from shadowmap.errors import ConfigError, ShadowmapError, UnknownIdentifierError
+from shadowmap.rewriter import Rewriter
+from shadowmap.synth_db import build_database
+
+
+@pytest.fixture
+def json_config(raw) -> ShadowConfig:
+    clients = raw["schemas"][0]["tables"][0]
+    clients["columns"].append(
+        {"real": "profil", "fake": "profile", "type": "JSON",
+         "keys": {"adresse": "address", "adresse.ville": "address.city", "canal_prefere": "channel"}}
+    )  # fmt: skip
+    return ShadowConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql", "expected"),
+    [
+        ("postgres", "SELECT c.profil->>'canal_prefere' FROM boutique_prod.tbl_clients c", "$.channel"),
+        ("postgres", "SELECT c.profil->'adresse'->>'ville' FROM boutique_prod.tbl_clients c", "city"),
+        ("oracle", "SELECT JSON_VALUE(c.profil, '$.adresse.ville') FROM boutique_prod.tbl_clients c",
+         "$.address.city"),
+        ("duckdb", "SELECT c.profil->>'$.adresse.ville' FROM boutique_prod.tbl_clients c", "$.address.city"),
+    ],
+)  # fmt: skip
+def test_json_keys_are_translated(json_config, dialect, sql, expected):
+    rewriter = Rewriter(json_config).using(dialect)
+    fake = rewriter.forward(sql)
+    assert expected in fake
+    assert not LeakGuard(json_config).scan_text(fake)
+    back = rewriter.reverse(fake)
+    assert "ville" in back or "canal_prefere" in back
+    assert rewriter.forward(back) == fake
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.profil->>'inconnu' FROM boutique_prod.tbl_clients c",
+        "SELECT c.courriel->>'adresse' FROM boutique_prod.tbl_clients c",
+        "SELECT s.p->>'adresse' FROM (SELECT CAST(profil AS VARCHAR) AS p FROM boutique_prod.tbl_clients) s",
+    ],
+)
+def test_undeclared_json_keys_are_refused(json_config, sql):
+    with pytest.raises(UnknownIdentifierError) as e:
+        Rewriter(json_config).using("postgres").forward(sql)
+    assert "inconnu" not in str(e.value) and "adresse" not in str(e.value)
+
+
+def test_json_through_a_subquery_keeps_its_keys(json_config):
+    sql = "SELECT s.p->>'canal_prefere' FROM (SELECT profil AS p FROM boutique_prod.tbl_clients) s"
+    assert "$.channel" in Rewriter(json_config).using("postgres").forward(sql)
+
+
+def test_other_json_forms_stay_refused(json_config):
+    with pytest.raises(ShadowmapError):
+        Rewriter(json_config).using("postgres").forward(
+            "SELECT c.profil#>>'{adresse,ville}' FROM boutique_prod.tbl_clients c"
+        )
+
+
+def test_mock_json_holds_the_fake_keys(json_config, tmp_path):
+    build_database(json_config, tmp_path / "s.duckdb")
+    sql = (
+        Rewriter(json_config)
+        .using("duckdb")
+        .forward("SELECT c.profil->>'$.adresse.ville' AS v FROM boutique_prod.tbl_clients c")
+    )
+    with duckdb.connect(str(tmp_path / "s.duckdb")) as con:
+        values = [r[0] for r in con.execute(sql).fetchall()]
+    assert values and all(v is None or v.startswith("city_") for v in values)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [{"a": "x", "a.b": "y.z"}, {"a.b": "x"}, {"a": "x", "b": "x"}],
+)
+def test_bad_key_declarations_are_refused(raw, keys):
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {"real": "profil", "fake": "profile", "type": "JSON", "keys": keys}
+    )
+    with pytest.raises((ConfigError, ValueError)):
+        ShadowConfig.model_validate(raw)
+
+
+def test_keys_need_a_json_column(raw):
+    raw["schemas"][0]["tables"][0]["columns"][1]["keys"] = {"a": "x"}
+    with pytest.raises(ValueError):
+        ShadowConfig.model_validate(raw)
+
+
+def test_manifest_lists_the_fake_keys(json_config):
+    from shadowmap.workspace import manifest
+
+    text = str(manifest(json_config))
+    assert "address.city" in text and "adresse" not in text
+
+
+def test_renaming_in_the_page_keeps_the_keys(raw, tmp_path):
+    import yaml
+
+    from shadowmap.mapping_file import MappingFile
+
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {"real": "profil", "fake": "profile", "type": "JSON", "keys": {"canal": "channel"}}
+    )
+    path = tmp_path / "shadowmap.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    mapping = MappingFile(path)
+    row = next(r for r in mapping.rows()["rows"] if r["real"] == "profil")
+    mapping.rename([{"path": row["path"], "fake": "prefs"}], mapping.read()[1])
+    column = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]
+    assert column["fake"] == "prefs" and column["keys"] == {"canal": "channel"}

@@ -132,6 +132,21 @@ queries:
 Pseudonyms are shared. A real file is translated back in the dialect of its pattern; a new file written by the
 agent goes back in the dialect of the database it reads. A query mixing databases of different dialects is refused.
 
+### JSON columns
+
+JSON keys are often business terms, so they are names like any other. Declare them under `keys` of a
+`type: JSON` column, dotted for nested keys:
+
+```yaml
+- {real: profil, fake: profile, type: JSON,
+   keys: {adresse: address, adresse.ville: address.city, canal_prefere: channel}}
+```
+
+`profil->>'canal_prefere'`, `profil->'adresse'->>'ville'` (PostgreSQL), `JSON_VALUE(profil, '$.adresse.ville')`
+(Oracle) and `profil->>'$.adresse.ville'` (DuckDB) are translated key by key; array indexes pass through. An
+undeclared key, a path built at run time or another form (`#>>`, `jsonb_extract_path_text`) is refused. The
+mock database fills each JSON value with the fake keys.
+
 ### dbt models
 
 Query files may be dbt models: `{{ ref('model') }}`, `{{ source('schema', 'table') }}` and a leading
@@ -269,8 +284,8 @@ rewriter still translates such names.
   refused: render those models first.
 - **DDL**: only `CREATE TABLE/VIEW ... AS SELECT` towards a declared table. `ALTER`, `DROP` and column
   definitions are refused.
-- **SQL constructs refused**: `PIVOT`, `MATCH_RECOGNIZE`, `NATURAL JOIN`, `EXCLUDED` in `ON CONFLICT`, JSON paths,
-  struct field access, `BY NAME`, user-defined types, catalog-qualified names, `USING` on columns whose fake
+- **SQL constructs refused**: `PIVOT`, `MATCH_RECOGNIZE`, `NATURAL JOIN`, `EXCLUDED` in `ON CONFLICT`, JSON paths outside
+  [JSON columns](#json-columns), struct field access, `BY NAME`, user-defined types, catalog-qualified names, `USING` on columns whose fake
   names differ.
 - **Oracle**: tested on a real Oracle 23ai with 41 queries (same rows after the round trip). Supported: `:1` and
   `:name` binds, `DUAL`, `ROWNUM <= n` without `ORDER BY` (becomes `LIMIT`), `SYSDATE`, `TRUNC`, `TO_CHAR` on

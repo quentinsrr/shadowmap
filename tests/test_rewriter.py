@@ -212,7 +212,7 @@ def test_agent_query_is_reversed(rewriter):
         ("SELECT FROM WHERE (", UnsupportedSQLError),
         ("", UnsupportedSQLError),
         (f"SELECT 1 FROM {P}.tbl_clients NATURAL JOIN {P}.tbl_commandes", UnsupportedSQLError),
-        (f"SELECT courriel -> 'nom_secret' FROM {P}.tbl_clients", UnsupportedSQLError),
+        (f"SELECT courriel -> 'nom_secret' FROM {P}.tbl_clients", UnknownIdentifierError),
         # Constructs lost or altered between dialects
         (f"SELECT * EXCEPT (prix_achat_ht) FROM {P}.tbl_articles", UnsupportedSQLError),
         (f"SELECT courriel FROM {P}.tbl_clients FOR UPDATE", UnsupportedSQLError),

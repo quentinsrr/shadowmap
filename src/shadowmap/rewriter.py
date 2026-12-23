@@ -34,6 +34,8 @@ def _comparable(tree: exp.Expression) -> exp.Expression:
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
+    for node in tree.find_all(exp.JSONExtract, exp.JSONExtractScalar):
+        node.set("only_json_types", None)  # `->>` or its function form: the same extraction
     return tree
 
 

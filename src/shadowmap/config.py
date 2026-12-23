@@ -31,6 +31,7 @@ TYPE_FAMILIES = {
     "date": {"DATE"},
     "timestamp": {"TIMESTAMP", "TIMESTAMPNTZ", "TIMESTAMPTZ"},
     "uuid": {"UUID"},
+    "json": {"JSON"},
 }
 
 
@@ -112,6 +113,9 @@ class Column(Strict):
     max: float | None = None
     regex: str | None = Field(None, description="Contract on mock values")
     values: dict[str, str] = Field(default_factory=dict, description="real -> fake categorical values")
+    keys: dict[str, str] = Field(
+        default_factory=dict, description="JSON columns: real key -> fake key, dotted for nested keys"
+    )
     synth: Synth = Field(default_factory=Synth)
 
     @field_validator("regex")
@@ -131,11 +135,30 @@ class Column(Strict):
             raise ValueError("min/max only apply to numeric columns")
         if len(set(self.values.values())) != len(self.values):
             raise ValueError("two real values share the same fake value")
+        if self.keys:
+            if self.family != "json":
+                raise ValueError("keys only apply to JSON columns")
+            self.key_paths(forward=True)
         return self
 
     @property
     def family(self) -> str:
         return _type_family(self.type)
+
+    def key_paths(self, forward: bool) -> dict[tuple[str, ...], tuple[str, ...]]:
+        """Source key path -> translated key path, every prefix included. JSON keys are case-sensitive."""
+        out: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for real, fake in self.keys.items():
+            r, f = real.split("."), fake.split(".")
+            if len(r) != len(f) or not all(r) or not all(f):
+                raise ValueError("real and fake JSON keys must have the same depth")
+            for i in range(1, len(r) + 1):
+                src, dst = (tuple(r[:i]), tuple(f[:i])) if forward else (tuple(f[:i]), tuple(r[:i]))
+                if out.setdefault(src, dst) != dst:
+                    raise ValueError("one JSON key has two translations")
+        if len(set(out.values())) != len(out):
+            raise ValueError("two JSON keys share the same translation")
+        return out
 
 
 @lru_cache(maxsize=4096)
@@ -310,6 +333,8 @@ class ShadowConfig(Strict):
                 pairs.append((t.real, t.fake))
                 for c in t.columns:
                     pairs.extend(zip(c.real.split("."), c.fake.split("."), strict=False))
+                    for r, f in c.keys.items():
+                        pairs.extend(zip(r.split("."), f.split("."), strict=False))
         return list(dict.fromkeys(pairs))
 
     @cached_property

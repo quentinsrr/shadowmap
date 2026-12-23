@@ -110,6 +110,18 @@ def _value(c: Column, rng: random.Random, row: int) -> Any:
             raise SynthesisError(f"column {c.fake!r}: synth.end is before synth.start")
         moment = start + timedelta(seconds=rng.randint(0, int((end - start).total_seconds())))
         return moment.date() if family == "date" else moment
+    if family == "json":
+        doc: dict[str, Any] = {}
+        paths = list(c.keys.values())
+        for path in paths:
+            if any(other.startswith(path + ".") for other in paths):
+                continue  # an object: its own keys fill it
+            *parents, leaf = path.split(".")
+            node = doc
+            for p in parents:
+                node = node.setdefault(p, {})
+            node[leaf] = f"{leaf}_{rng.randint(1, 999):03d}"
+        return json.dumps(doc)
     return f"{c.fake}_{row + 1:05d}" if c.primary_key or c.unique else f"{c.fake}_{rng.randint(1, 999):03d}"
 
 

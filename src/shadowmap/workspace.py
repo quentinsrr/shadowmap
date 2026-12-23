@@ -48,6 +48,8 @@ def manifest(config: ShadowConfig) -> dict:
                 item["references"] = f"{p_schema.fake}.{p_table.fake}.{parent.fake}"
             if c.values:
                 item["allowed"] = list(c.values.values())
+            if c.keys:
+                item["json_keys"] = sorted(c.keys.values())
             columns.append(item)
         entry = {"table": f"{schema.fake}.{table.fake}", "rows": table.rows, "columns": columns}
         if schema.dialect == MONGODB:

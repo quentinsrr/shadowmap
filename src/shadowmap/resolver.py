@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from sqlglot import exp
+from sqlglot import exp, jsonpath
+from sqlglot.errors import SqlglotError
 
 from .config import GENERATED, SAFE_NAME, ColumnKey, ShadowConfig, TableKey
 from .dialects import builtins
@@ -27,6 +28,14 @@ TECHNICAL = {
     "flag": "flags",
     "parameters": "flags",
 }
+
+
+JSON_CALLS = {"JSON_VALUE", "JSON_QUERY", "JSON_EXISTS"}
+JSON_EXTRACTS = (exp.JSONExtract, exp.JSONExtractScalar, exp.JSONValue)
+
+
+def _json_arg(node: exp.Expression) -> str:
+    return "path" if isinstance(node, exp.JSONValue) else "expression"
 
 
 @dataclass
@@ -572,6 +581,8 @@ class Resolver:
             else:
                 node.set("this", self.names.literal(node.this, values))
             return NO_ORIGIN
+        if isinstance(node, JSON_EXTRACTS) and isinstance(node.args.get(_json_arg(node)), exp.JSONPath):
+            return self._json(node, scope, ctes, alias_first)[0]
         if isinstance(node, (exp.JSONPath, exp.JSONPathPart, exp.Command, exp.Hint)):
             raise UnsupportedSQLError(f"{node.key.upper()} can hide names and is not supported")
         if isinstance(node, (exp.RawString, exp.National, exp.HexString, exp.ByteString, exp.UnicodeString)):
@@ -586,6 +597,15 @@ class Resolver:
             return NO_ORIGIN
         if isinstance(node, exp.Parameter):
             raise UnsupportedSQLError("@parameters are not supported, use :name")
+        if (
+            isinstance(node, exp.Anonymous)
+            and node.name.upper() in JSON_CALLS
+            and len(node.expressions) >= 2
+            and isinstance(node.expressions[1], exp.Literal)
+            and node.expressions[1].is_string
+            and node.expressions[1].this.startswith("$")
+        ):
+            return self._json_call(node, scope, ctes, alias_first)
         if isinstance(node, (exp.Anonymous, exp.AnonymousAggFunc)):
             name = node.name
             if name.lower() in self.functions:
@@ -618,6 +638,68 @@ class Resolver:
             else:
                 origins |= self.expr(child, scope, ctes, hint, alias_first)
         return frozenset(origins)
+
+    def _json(
+        self, node: exp.Expression, scope: Scope, ctes: Ctes, alias_first: bool
+    ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
+        """Translate the keys of a JSON path through the `keys` of the JSON column it reads."""
+        origins, keys, prefix = self._json_base(node.this, scope, ctes, alias_first)
+        if not isinstance(node, exp.JSONValue):
+            node.set("only_json_types", True)  # rendered as -> / ->> on every side, not as a function
+        prefix = self._json_path(node.args[_json_arg(node)], keys, prefix)
+        for key, child in node.args.items():
+            if key not in ("this", _json_arg(node)) and isinstance(child, exp.Expression):
+                origins |= self.expr(child, scope, ctes, None, alias_first)
+        return origins, keys, prefix
+
+    def _json_call(self, node: exp.Anonymous, scope: Scope, ctes: Ctes, alias_first: bool) -> frozenset:
+        """JSON_VALUE(col, '$.a.b') read back as a plain function call: its path is a string."""
+        base, path, *rest = node.expressions
+        origins, keys, prefix = self._json_base(base, scope, ctes, alias_first)
+        try:
+            parsed = jsonpath.parse(path.this)
+        except SqlglotError:
+            raise UnsupportedSQLError("a JSON path cannot be read") from None
+        self._json_path(parsed, keys, prefix)
+        path.set("this", parsed.sql(MOCK_DIALECT)[1:-1].replace("''", "'"))
+        for child in rest:
+            origins |= self.expr(child, scope, ctes, None, alias_first)
+        return origins
+
+    def _json_base(
+        self, base: exp.Expression, scope: Scope, ctes: Ctes, alias_first: bool
+    ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
+        while isinstance(base, exp.Paren):
+            base = base.this
+        if isinstance(base, JSON_EXTRACTS) and isinstance(base.args.get(_json_arg(base)), exp.JSONPath):
+            return self._json(base, scope, ctes, alias_first)
+        if not isinstance(base, exp.Column):
+            raise UnsupportedSQLError("a JSON path must start from a JSON column")
+        out = self._column(base, scope, alias_first)
+        column = None
+        if out.direct:
+            s, t, c = out.direct
+            column = self.config.tables[(s, t)][1].column(c)
+        if column is None or not column.keys:
+            raise UnknownIdentifierError("a JSON path must read a JSON column with declared `keys`")
+        return out.origins, column.key_paths(self.forward), ()
+
+    @staticmethod
+    def _json_path(
+        path: exp.Expression, keys: dict[tuple[str, ...], tuple[str, ...]], prefix: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        for part in path.expressions:
+            if isinstance(part, exp.JSONPathRoot):
+                continue
+            if isinstance(part, exp.JSONPathSubscript) and isinstance(part.this, int):
+                continue  # array index: keys are looked up without it
+            if not (isinstance(part, exp.JSONPathKey) and isinstance(part.this, str)):
+                raise UnsupportedSQLError(f"JSON path part {part.key} is not supported")
+            prefix = (*prefix, part.this)
+            if prefix not in keys:
+                raise UnknownIdentifierError("a JSON key is not declared under `keys` of its column")
+            part.set("this", keys[prefix][-1])
+        return prefix
 
     def _compared(self, node: exp.Expression) -> bool:
         """Is this literal a data value (filter operand, inserted value, CASE result)?"""
