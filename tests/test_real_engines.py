@@ -58,8 +58,12 @@ def _exec(name: str, command: list[str], text: str) -> tuple[int, str]:
 
 @pytest.fixture
 def postgres():
-    name = _container("postgres:17-alpine", ["pg_isready", "-U", "postgres", "-q"], "POSTGRES_PASSWORD=x")
-    yield lambda sql: _exec(name, ["psql", "-U", "postgres", "-qAt", "-v", "ON_ERROR_STOP=1"], sql)
+    name = _container(
+        "postgres:17-alpine", ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"], "POSTGRES_PASSWORD=x"
+    )
+    yield lambda sql: _exec(
+        name, ["psql", "-h", "127.0.0.1", "-U", "postgres", "-qAt", "-v", "ON_ERROR_STOP=1"], sql
+    )
     subprocess.run(["docker", "stop", name], capture_output=True)
 
 
