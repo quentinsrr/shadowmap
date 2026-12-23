@@ -9,6 +9,8 @@
 - Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed
+- 0.6.0 listed `JSON_QUERY` as translated: it is refused, the mock database has no equivalent that returns
+  the same values. `JSON_VALUE` is checked on Oracle 23ai (same rows after the round trip).
 - PostgreSQL: a JSON path of several keys (`json_extract_path_text(col, 'a', 'b')`) was refused; it no longer
   comes back as `->> 'a' ->> 'b'`.
 - Page: renaming sibling MongoDB fields or JSON keys in one save no longer puts back the old parent name.
@@ -18,7 +20,7 @@
 
 ### Added
 - **JSON columns**: a `type: JSON` column declares its keys under `keys` (dotted when nested). `->`, `->>`,
-  `JSON_VALUE`, `JSON_QUERY` and DuckDB `'$.a.b'` paths are translated key by key; undeclared keys stay
+  `JSON_VALUE` and DuckDB `'$.a.b'` paths are translated key by key; undeclared keys stay
   refused. The mock database fills JSON values with the fake keys and `manifest.json` lists them.
 - `import-ddl`: `json` and `jsonb` columns become `JSON`, with a note to declare their keys.
 - dbt: incremental models, source names that differ from schemas (`dbt_sources`), `import-dbt` from
