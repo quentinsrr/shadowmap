@@ -16,7 +16,7 @@ from .config import MONGODB, Column, ShadowConfig, Table, TableKey
 from .errors import SynthesisError
 
 MAX_TRIES = 200
-CHUNK = 500
+CHUNK = 25_000  # rows per INSERT
 
 
 def creation_order(config: ShadowConfig) -> list[TableKey]:
@@ -132,9 +132,10 @@ def _rows(
     where = f"{schema.fake}.{table.fake}"
     # One generator per column: adding a column does not change the others.
     rngs = {c.fake: random.Random(f"{config.seed}:{where}.{c.fake}") for c in table.columns}
-    single = [c for c in table.columns if table.is_unique(c)]
+    # Names, not Column objects: pydantic equality compares every field and dominated big tables.
+    single = {c.fake for c in table.columns if table.is_unique(c)}
     composite = table.key if len(table.key) > 1 else []
-    used: dict[str, set[Any]] = {c.fake: set() for c in single}
+    used: dict[str, set[Any]] = {name: set() for name in single}
     used_keys: set[tuple[Any, ...]] = set()
     pools: dict[str, list[Any]] = {}
     own: dict[str, str] = {}
@@ -150,7 +151,7 @@ def _rows(
             raise SynthesisError(
                 f"{where}.{c.fake}: the parent table is empty but the column is not nullable"
             )
-        if c in single:
+        if c.fake in single:
             pool = rngs[c.fake].sample(pool, len(pool))
             if len(pool) < table.rows and not c.nullable:
                 raise SynthesisError(
@@ -158,17 +159,20 @@ def _rows(
                 )
         pools[c.fake] = pool
 
-    def draw(c: Column, row: int, previous: list[dict[str, Any]]) -> Any:
+    # Values already drawn for the parent column of each self reference, kept as rows are built.
+    earlier: dict[str, list[Any]] = {parent: [] for parent in own.values()}
+
+    def draw(c: Column, row: int) -> Any:
         rng = rngs[c.fake]
         if c.nullable and rng.random() < c.null_rate:
             return None
         if c.fake in own:
             # Earlier rows only: hierarchies stay acyclic and rows can be inserted in order.
-            candidates = [r[own[c.fake]] for r in previous if r[own[c.fake]] is not None] if previous else []
+            candidates = earlier[own[c.fake]]
             return rng.choice(candidates) if candidates else None
         if c.fake in pools:
             pool = pools[c.fake]
-            if c in single:
+            if c.fake in single:
                 return pool[row] if row < len(pool) else None
             return pool[int(len(pool) * rng.random() ** (1 + c.synth.skew))] if pool else None
         return _value(c, rng, row)
@@ -178,12 +182,12 @@ def _rows(
         record: dict[str, Any] = {}
         for c in table.columns:
             for _ in range(MAX_TRIES):
-                value = draw(c, i, rows)
-                if c not in single or value is None or value not in used[c.fake]:
+                value = draw(c, i)
+                if c.fake not in single or value is None or value not in used[c.fake]:
                     break
             else:
                 raise SynthesisError(f"{where}.{c.fake}: not enough distinct values for {table.rows} rows")
-            if c in single and value is not None:
+            if c.fake in single and value is not None:
                 used[c.fake].add(value)
             record[c.fake] = value
         if composite:
@@ -192,11 +196,14 @@ def _rows(
                 if identity not in used_keys:
                     break
                 for c in composite:
-                    if c not in single:
-                        record[c.fake] = draw(c, i, rows)
+                    if c.fake not in single:
+                        record[c.fake] = draw(c, i)
             else:
                 raise SynthesisError(f"{where}: not enough distinct primary keys for {table.rows} rows")
             used_keys.add(identity)
+        for parent, values in earlier.items():
+            if record[parent] is not None:
+                values.append(record[parent])
         rows.append(record)
     return [tuple(r.values()) for r in rows]
 
@@ -210,13 +217,14 @@ def populate(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> dict[str, 
         schema, table = config.tables[key]
         name = f"{schema.fake}.{table.fake}"
         rows = _rows(config, key, parents)
-        marks = "(" + ", ".join(f"CAST(? AS {c.type})" for c in table.columns) + ")"
+        # One statement per chunk, one list parameter per column: DuckDB binds a few lists instead of
+        # one parameter per value, which dominated the build time.
+        unnest = ", ".join(f"CAST(UNNEST(?) AS {c.type})" for c in table.columns)
         try:
             for i in range(0, len(rows), CHUNK):
                 chunk = rows[i : i + CHUNK]
                 con.execute(
-                    f"INSERT INTO {name} VALUES {', '.join([marks] * len(chunk))}",
-                    [v for r in chunk for v in r],
+                    f"INSERT INTO {name} SELECT {unnest}", [list(col) for col in zip(*chunk, strict=True)]
                 )
         except duckdb.Error as e:
             raise SynthesisError(f"{name}: {e}") from e

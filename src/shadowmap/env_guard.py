@@ -134,22 +134,22 @@ class _Matcher:
 
     A term that starts with a letter or digit can only match where a run of letters and digits starts,
     and its own first run must equal that whole run: terms are indexed by it, so a scan costs one dict
-    lookup per word of the text instead of trying thousands of alternatives at each position.
+    lookup per distinct term length instead of trying thousands of alternatives at each position.
     """
 
     def __init__(self, terms: Iterable[str]) -> None:
         terms = {t.lower() for t in terms}
         self.terms = terms
-        self.by_run: dict[str, list[str]] = {}
+        # first run -> [(length, terms of that length)], longest first: a lookup per length, not per term.
+        groups: dict[str, dict[int, set[str]]] = {}
         other = set()
         for t in terms:
             m = _RUN.match(t)
             if m:
-                self.by_run.setdefault(m.group(), []).append(t)
+                groups.setdefault(m.group(), {}).setdefault(len(t), set()).add(t)
             else:
                 other.add(t)
-        for group in self.by_run.values():
-            group.sort(key=lambda t: (-len(t), t))
+        self.by_run = {run: sorted(by_len.items(), reverse=True) for run, by_len in groups.items()}
         self.other = _compile(other)
         self._fallback: re.Pattern[str] | None = None
 
@@ -162,14 +162,14 @@ class _Matcher:
             if self._fallback is None:
                 self._fallback = _compile(self.terms)
             return len(self._fallback.findall(text))
-        n, end = 0, 0
+        n, end, size = 0, 0, len(low)
         for m in _RUN.finditer(low):
             start = m.start()
             if start < end:
                 continue
-            for t in self.by_run.get(m.group(), ()):
-                stop = start + len(t)
-                if low.startswith(t, start) and not (stop < len(low) and _RUN.match(low, stop)):
+            for length, group in self.by_run.get(m.group(), ()):
+                stop = start + length
+                if low[start:stop] in group and not (stop < size and _RUN.match(low, stop)):
                     n, end = n + 1, stop
                     break
         return n
