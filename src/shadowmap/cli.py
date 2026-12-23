@@ -160,7 +160,10 @@ def generate(
     _warn(ctx.guard())
     counts, files = ctx.generate(out, table, depth, force)
     for name, n in counts.items():
-        typer.echo(f"{name}: {n} rows")
+        typer.echo(
+            f"{name}: {n} rows"
+            + (" (empty on purpose: rows: 0, a target your queries fill)" if n == 0 else "")
+        )
     typer.echo(f"{files} query file(s), leak scan passed, workspace ready: {out}")
 
 
