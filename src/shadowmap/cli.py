@@ -30,6 +30,7 @@ from .mcp_server import McpServer
 from .project import REFUSAL, Context, agent_session, database, guard_warnings, query_sources_dialect
 from .proxy import AllowlistProxy
 from .replay import DryRunReplayExecutor, prepare
+from .review import stray_queries
 from .sandbox import run_sandboxed, sandbox_command
 from .synth_db import open_sandbox
 
@@ -399,6 +400,8 @@ def review_(
     items = ctx.review(workspace)
     changed = [i for i in items if i.status != "unchanged"]
     typer.echo(f"{len(items)} file(s): {len(changed)} changed")
+    for stray in stray_queries(workspace):
+        typer.echo(f"   not reviewed: {stray} is outside sql/, move it there to review it")
     failed = False
     for item in changed:
         typer.echo(

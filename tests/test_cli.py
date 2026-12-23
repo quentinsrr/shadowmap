@@ -316,3 +316,15 @@ def test_a_folder_given_as_a_query_file_says_so(tmp_path):
     result = CliRunner().invoke(app, ["rewrite", str(tmp_path), "-c", str(EXAMPLE / "shadowmap.yaml")])
     assert result.exit_code == 2
     assert "is a folder" in result.output
+
+
+def test_review_names_query_files_left_outside_sql(tmp_path):
+    from shadowmap.review import stray_queries
+
+    (tmp_path / "sql").mkdir()
+    (tmp_path / "sql" / "a.sql").write_text("SELECT 1")
+    (tmp_path / "schema.sql").write_text("")
+    (tmp_path / "draft.sql").write_text("SELECT 1")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "b.sql").write_text("SELECT 1")
+    assert stray_queries(tmp_path) == ["draft.sql", "notes/b.sql"]

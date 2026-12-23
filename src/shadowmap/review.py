@@ -78,6 +78,15 @@ class FileReview:
         )
 
 
+def stray_queries(workspace: Path) -> list[str]:
+    """SQL files the agent left outside sql/: review does not see them."""
+    return sorted(
+        str(p.relative_to(workspace))
+        for p in workspace.rglob("*.sql")
+        if p.is_file() and p.parent != workspace / "sql" and p.name != "schema.sql"
+    )
+
+
 def review(
     config: ShadowConfig,
     rewriter: Rewriter,
