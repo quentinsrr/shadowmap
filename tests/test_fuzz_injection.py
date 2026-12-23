@@ -149,3 +149,35 @@ def test_injected_real_names_never_pass_mongo():
         assert not guard.scan_text(fake), f"seed {seed}: {text!r} -> {fake!r}"
         rewriter.reverse(fake)
     assert passed > SEEDS // 5
+
+
+def test_agent_errors_never_quote_real_names():
+    """The agent's broken queries get errors; those name only what the agent wrote or may see."""
+    import re
+
+    from conftest import EXAMPLE
+    from test_fuzz import Generator
+
+    from shadowmap.config import load_config
+
+    config = load_config(EXAMPLE / "shadowmap.yaml")
+    guard = LeakGuard(config)
+    rng = random.Random(7)
+    refused = 0
+    for seed in range(SEEDS):
+        try:
+            fake = Rewriter(config).forward(Generator(seed).query())
+        except ShadowmapError:
+            continue
+        words = sorted(set(re.findall(r"\b[a-z_]{3,}\b", fake)))
+        if not words:
+            continue
+        word = rng.choice(words)
+        typo = rng.choice([word[:-1], word + "s", word[0] + word[2:], "zz" + word])
+        broken = re.sub(rf"\b{word}\b", typo, fake, count=1)
+        try:
+            Rewriter(config).reverse(broken)
+        except ShadowmapError as e:
+            refused += 1
+            assert not guard.scan_text(str(e)), f"seed {seed}: {broken!r} -> {e}"
+    assert refused > SEEDS // 10
