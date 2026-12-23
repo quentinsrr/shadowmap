@@ -581,6 +581,8 @@ class Resolver:
             else:
                 node.set("this", self.names.literal(node.this, values))
             return NO_ORIGIN
+        if isinstance(node, (exp.JSONBExtract, exp.JSONBExtractScalar)):
+            node = self._json_chain(node)
         if isinstance(node, JSON_EXTRACTS) and isinstance(node.args.get(_json_arg(node)), exp.JSONPath):
             return self._json(node, scope, ctes, alias_first)[0]
         if isinstance(node, (exp.JSONPath, exp.JSONPathPart, exp.Command, exp.Hint)):
@@ -651,6 +653,33 @@ class Resolver:
             if key not in ("this", _json_arg(node)) and isinstance(child, exp.Expression):
                 origins |= self.expr(child, scope, ctes, None, alias_first)
         return origins, keys, prefix
+
+    def _json_chain(self, node: exp.Expression) -> exp.Expression:
+        """PostgreSQL `col #>> '{a,b}'` is exactly `col->'a'->>'b'`: rewritten as such, then translated."""
+        path = node.expression
+        if not (isinstance(path, exp.Literal) and path.is_string):
+            raise UnsupportedSQLError("a #> path must be a constant")
+        text = path.this.strip()
+        keys = (
+            [k.strip() for k in text[1:-1].split(",")] if text.startswith("{") and text.endswith("}") else []
+        )
+        if not keys or any(not k or k.isdigit() or any(ch in k for ch in '"{}\\') for k in keys):
+            # Numbers are array indexes or keys, depending on the value: no single chain says the same.
+            raise UnsupportedSQLError("this #> path is not supported, write it with -> and ->>")
+        chain = node.this
+        for i, key in enumerate(keys):
+            last = i == len(keys) - 1
+            kind = (
+                exp.JSONExtractScalar
+                if last and isinstance(node, exp.JSONBExtractScalar)
+                else exp.JSONExtract
+            )
+            jpath = exp.JSONPath(expressions=[exp.JSONPathRoot(), exp.JSONPathKey(this=key)])
+            chain = kind(this=chain, expression=jpath, only_json_types=True)
+        node.replace(chain)
+        self.detached.append(node)
+        self.reshaped = True
+        return chain
 
     def _json_call(self, node: exp.Anonymous, scope: Scope, ctes: Ctes, alias_first: bool) -> frozenset:
         """JSON_VALUE(col, '$.a.b') read back as a plain function call: its path is a string."""

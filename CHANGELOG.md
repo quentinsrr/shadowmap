@@ -4,6 +4,7 @@
 
 ### Added
 - Page and CSV: JSON keys are rows that can be renamed; renaming a parent key renames its nested keys.
+- PostgreSQL `#>` and `#>>` with key paths are translated; they come back as the equivalent `->`/`->>` chain.
 - Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed

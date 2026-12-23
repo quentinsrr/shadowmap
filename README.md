@@ -144,7 +144,8 @@ JSON keys are often business terms, so they are names like any other. Declare th
 
 `profil->>'canal_prefere'`, `profil->'adresse'->>'ville'` (PostgreSQL), `JSON_VALUE(profil, '$.adresse.ville')`
 (Oracle) and `profil->>'$.adresse.ville'` (DuckDB) are translated key by key; array indexes pass through. An
-undeclared key, a path built at run time or another form (`#>>`, `jsonb_extract_path_text`) is refused. The
+undeclared key, a path built at run time, an array index inside `#>`/`#>>` or another form
+(`jsonb_extract_path_text`) is refused; `#>`/`#>>` with keys only come back as the equivalent `->`/`->>` chain. The
 mock database fills each JSON value with the fake keys.
 
 ### dbt models

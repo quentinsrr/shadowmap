@@ -44,6 +44,7 @@ TEMPLATES = [
     "SELECT c.profil->'adresse'->>'{x}' FROM boutique_prod.tbl_clients c",
     "SELECT c.profil->>'$.adresse.{x}' FROM boutique_prod.tbl_clients c",
     "SELECT JSON_VALUE(c.profil, '$.{x}') FROM boutique_prod.tbl_clients c",
+    "SELECT c.profil #>> '{{adresse,{x}}}' FROM boutique_prod.tbl_clients c",
     "SELECT c.profil->>'canal_prefere' AS {x} FROM boutique_prod.tbl_clients c",
 ]
 JSON_COLUMN = {

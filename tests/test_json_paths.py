@@ -59,10 +59,23 @@ def test_json_through_a_subquery_keeps_its_keys(json_config):
     assert "$.channel" in Rewriter(json_config).using("postgres").forward(sql)
 
 
-def test_other_json_forms_stay_refused(json_config):
+@pytest.mark.parametrize(("op", "tail"), [("#>>", "->>"), ("#>", "->")])
+def test_postgres_path_operators_become_chains(json_config, op, tail):
+    rewriter = Rewriter(json_config).using("postgres")
+    fake = rewriter.forward(f"SELECT c.profil {op} '{{adresse,ville}}' FROM boutique_prod.tbl_clients c")
+    assert "address" in fake and "city" in fake and not LeakGuard(json_config).scan_text(fake)
+    back = rewriter.reverse(fake)
+    assert "'adresse'" in back and f"{tail} 'ville'" in back
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["'{adresse,0}'", "'{}'", "'{inconnu}'", "'{\"adresse\"}'"],
+)
+def test_other_json_forms_stay_refused(json_config, path):
     with pytest.raises(ShadowmapError):
         Rewriter(json_config).using("postgres").forward(
-            "SELECT c.profil#>>'{adresse,ville}' FROM boutique_prod.tbl_clients c"
+            f"SELECT c.profil #>> {path} FROM boutique_prod.tbl_clients c"
         )
 
 
