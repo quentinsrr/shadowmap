@@ -253,9 +253,10 @@ def _jsonb_path(rng, leaf: str) -> str:
     )
 
 
-def test_postgres_json_paths_keep_rows(postgres):
+def _json_setup(dialect: str):
+    """The example with a JSON column on its first table, and 30 documents to put in it."""
     raw = yaml.safe_load((EXAMPLE / "shadowmap.yaml").read_text())
-    raw["mask_numbers"] = False
+    raw.update(mask_numbers=False, real_dialect=dialect)
     keys = {
         "adresse": "address",
         "adresse.ville": "address.city",
@@ -265,26 +266,53 @@ def test_postgres_json_paths_keep_rows(postgres):
     raw["schemas"][0]["tables"][0]["columns"].append(
         {"real": "profil", "fake": "profile", "type": "JSON", "keys": keys}
     )
-    config = ShadowConfig.model_validate(raw)
-    schema, table = raw["schemas"][0]["real"], raw["schemas"][0]["tables"][0]["real"]
     rng = random.Random(1)
-    rows = []
-    for i in range(30):
+    docs = []
+    for _ in range(30):
         doc = {"adresse": {"ville": rng.choice(["Tours", "Blois"]), "cp": str(rng.randint(1, 4))}}
         if rng.random() < 0.7:
             doc["canal"] = rng.choice(["mail", "sms"])
-        rows.append(f"({i}, '{json.dumps(doc)}'::jsonb)")
+        docs.append(json.dumps(doc))
+    target = f"{raw['schemas'][0]['real']}.{raw['schemas'][0]['tables'][0]['real']}"
+    return ShadowConfig.model_validate(raw), target, docs, rng
+
+
+def test_postgres_json_paths_keep_rows(postgres):
+    config, target, docs, rng = _json_setup("postgres")
+    values = ", ".join(f"({i}, '{d}'::jsonb)" for i, d in enumerate(docs))
     code, out = postgres(
-        f"CREATE SCHEMA {schema}; CREATE TABLE {schema}.{table} (id_client int, profil jsonb);"
-        f"INSERT INTO {schema}.{table} VALUES {', '.join(rows)};"
+        f"CREATE SCHEMA {target.split('.')[0]}; CREATE TABLE {target} (id_client int, profil jsonb);"
+        f"INSERT INTO {target} VALUES {values};"
     )
     assert code == 0, out[-500:]
     for _ in range(QUERIES):
         shown = _jsonb_path(rng, rng.choice(["adresse.ville", "adresse.cp", "canal"]))
         kept = _jsonb_path(rng, rng.choice(["canal", "adresse.cp"]))
-        sql = (
-            f"SELECT c.id_client, {shown} AS v FROM {schema}.{table} c WHERE {kept} IS NOT NULL ORDER BY 1, 2"
-        )
+        sql = f"SELECT c.id_client, {shown} AS v FROM {target} c WHERE {kept} IS NOT NULL ORDER BY 1, 2"
         rewriter = Rewriter(config).using("postgres")
         back = rewriter.reverse(rewriter.forward(sql))
         assert postgres(sql) == postgres(back), (sql, back)
+
+
+def test_oracle_json_value_keeps_rows(oracle):
+    config, target, docs, rng = _json_setup("oracle")
+    setup = [
+        f"CREATE USER {target.split('.')[0]} IDENTIFIED BY x QUOTA UNLIMITED ON users;",
+        f"CREATE TABLE {target} (id_client NUMBER, profil JSON);",
+        *(f"INSERT INTO {target} VALUES ({i}, '{d}');" for i, d in enumerate(docs)),
+        "COMMIT;",
+    ]
+    code, out = oracle("\n".join(setup))
+    assert code == 0, out[-500:]
+    for _ in range(QUERIES):
+        shown, kept = (
+            rng.choice(["adresse.ville", "adresse.cp", "canal"]),
+            rng.choice(["canal", "adresse.cp"]),
+        )
+        sql = (
+            f"SELECT c.id_client, JSON_VALUE(c.profil, '$.{shown}') AS v FROM {target} c"
+            f" WHERE JSON_VALUE(c.profil, '$.{kept}') IS NOT NULL ORDER BY 1, 2"
+        )
+        back = Rewriter(config).reverse(Rewriter(config).forward(sql))
+        before, after = oracle(sql + ";"), oracle(back.rstrip().rstrip(";") + ";")
+        assert before[0] == 0 and before == after, (sql, back, after[1][-300:])
