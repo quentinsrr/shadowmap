@@ -193,6 +193,8 @@ def stubbed(
     """The SQL of a template, refs (and `this`) as CTE stubs and sources as tables, on one side."""
     sql = template.variant(incremental)
     for i, (source, table) in enumerate(template.sources):
+        if side == "real":
+            source, table = resolve_source(rewriter, source, table)
         sql = sql.replace(SRC.format(i), f"{source}.{table}")
     trees = rewriter.parse(sql, side)
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
@@ -269,9 +271,24 @@ def _unstub(
     return tree
 
 
-def _source_names(rewriter: Rewriter, sources: list[tuple[str, str]], forward: bool) -> list[tuple[str, str]]:
+def resolve_source(rewriter: Rewriter, source: str, table: str) -> tuple[str, str]:
+    """Real schema and table behind `source(source, table)`: `dbt_sources`, else the source is the schema."""
+    target = {k.lower(): v for k, v in rewriter.config.dbt_sources.items()}.get(f"{source}.{table}".lower())
+    if target is None:
+        return source, table
+    schema, _, name = target.partition(".")
+    return schema, name
+
+
+def _source_names(
+    rewriter: Rewriter, sources: list[tuple[str, str]], forward: bool
+) -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    """For each source of one side: the table it is on the other side, and the arguments to write."""
+    back = {v.lower(): k for k, v in rewriter.config.dbt_sources.items()}
     out = []
     for schema, table in sources:
+        if forward:
+            schema, table = resolve_source(rewriter, schema, table)
         key = next(
             (k for k, (s, t) in rewriter.config.tables.items()
              if (s.real if forward else s.fake).lower() == schema.lower()
@@ -282,7 +299,12 @@ def _source_names(rewriter: Rewriter, sources: list[tuple[str, str]], forward: b
             detail = "" if forward else f" ({schema!r}, {table!r})"
             raise UnknownIdentifierError(f"source(){detail} names a table that is not in the mapping")
         s, t = rewriter.config.tables[key]
-        out.append((s.fake, t.fake) if forward else (s.real, t.real))
+        if forward:
+            out.append(((s.fake, t.fake), (s.fake, t.fake)))
+        else:
+            written = back.get(f"{s.real}.{t.real}".lower())
+            shown = tuple(written.split(".", 1)) if written else (s.real, t.real)
+            out.append(((s.real, t.real), shown))
     return out
 
 
@@ -376,23 +398,50 @@ def _translate(rewriter: Rewriter, text: str, side: Side) -> str:
     stubs = [(REF.format(i), c) for i, c in enumerate(ref_columns)]
     tree = stubbed(rewriter, template, side, models)
     before = [p.alias_or_name for p in tree.selects]
-    base = _unstub(rewriter, step(tree), other, stubs, sources)
+    base = _unstub(rewriter, step(tree), other, stubs, [m for m, _ in sources])
     incremental = None
     if template.incremental is not None:
         own = _own_outputs(rewriter, template, side, models)
         tree = stubbed(rewriter, template, side, models, True, [o.src for o in own])
-        incremental = _unstub(rewriter, step(tree), other, [*stubs, (THIS, [o.dst for o in own])], sources)
+        incremental = _unstub(
+            rewriter, step(tree), other, [*stubs, (THIS, [o.dst for o in own])], [m for m, _ in sources]
+        )
     outputs = dict(zip((b.lower() for b in before), (p.alias_or_name for p in base.selects), strict=False))
-    return _config(template.configs, outputs) + _assemble(rewriter, other, base, incremental, refs, sources)
+    return _config(template.configs, outputs) + _assemble(
+        rewriter, other, base, incremental, refs, [w for _, w in sources]
+    )
 
 
 def forward(rewriter: Rewriter, text: str) -> str:
     out = _translate(rewriter, text, "real")
     # The template layer is checked too: back to real names, it must give the canonical original.
-    if reverse(rewriter.scratch(), out) != normalize(rewriter, text):
+    if not _same(rewriter, reverse(rewriter.scratch(), out), normalize(rewriter, text)):
         raise UnsupportedSQLError("the dbt model does not survive the round trip")
     rewriter._guard.enforce(rewriter._guard.scan_text(out, "rewritten model"))
     return out
+
+
+def _same(rewriter: Rewriter, a: str, b: str) -> bool:
+    """Same model on the real side? Identifiers compare without case, like in SQL; values keep it."""
+    from .rewriter import _comparable
+
+    ta, tb = parse(a), parse(b)
+    if (ta.incremental is None) != (tb.incremental is None) or ta.refs != tb.refs:
+        return False
+    if [(s.lower(), t.lower()) for s, t in ta.sources] != [(s.lower(), t.lower()) for s, t in tb.sources]:
+        return False
+    if [{k: str(v).lower() for k, v in c.items()} for c in ta.configs] != [
+        {k: str(v).lower() for k, v in c.items()} for c in tb.configs
+    ]:
+        return False
+    for incremental in (False, True):
+        if incremental and ta.incremental is None:
+            break
+        sa = ta.variant(incremental).replace(THIS, "this_model")
+        sb = tb.variant(incremental).replace(THIS, "this_model")
+        if _comparable(rewriter.parse(sa, "real")[0]) != _comparable(rewriter.parse(sb, "real")[0]):
+            return False
+    return True
 
 
 def reverse(rewriter: Rewriter, text: str) -> str:

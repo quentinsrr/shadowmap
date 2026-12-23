@@ -74,6 +74,7 @@ every section of the file.
 | `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
 | `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
 | `import-ddl` | add the schemas of another database, with its dialect | no |
+| `import-dbt` | draft the mapping of a dbt project: sources, source names, models | no |
 | `export-names` / `import-names` | rename fake names in bulk through a CSV (kind, scope, real, fake); also in the page | no |
 | `scan` | look for real names, real values and secrets in any files before sharing them | no |
 | `mongo-run` | run a MongoDB query file on the mock collections of a workspace | yes |
@@ -144,6 +145,15 @@ macros, other blocks) is refused.
 
 ```yaml
 queries: ["dbt_project/models/**/*.sql"]
+```
+
+`shadowmap import-dbt path/to/dbt_project` drafts all this from `target/manifest.json` and `target/catalog.json`
+(run `dbt docs generate` first): the source tables with their columns and types in the adapter's dialect, the
+models folder as a query pattern, and `dbt_sources` where a source name is not its schema:
+
+```yaml
+dbt_sources:
+  erp.customers: raw_erp.customers   # {{ source('erp', 'customers') }} reads raw_erp.customers
 ```
 
 In the workspace every model is also a view, `dbt_models."<pseudonym>"`, so that `validate` and review run models

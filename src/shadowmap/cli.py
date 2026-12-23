@@ -567,6 +567,48 @@ def import_ddl(
         typer.echo(f"note: {note}", err=True)
 
 
+@command("import-dbt")
+def import_dbt(
+    project_dir: Annotated[Path, typer.Argument(help="dbt project, after `dbt docs generate`")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+    dialect: Annotated[str | None, typer.Option(help="SQL dialect; default: from the dbt adapter")] = None,
+) -> None:
+    """Draft the mapping of a dbt project's sources, its source names and its models as query files."""
+    from ruamel.yaml.comments import CommentedMap
+
+    from .dbt_import import read_project
+    from .mapping_file import MappingFile
+
+    project = read_project(project_dir.expanduser().resolve(), dialect)
+    if not config.exists():
+        draft = draft_mapping(project.ddl, project.dialect, "public")
+        config.write_text(draft.to_yaml(), encoding="utf-8")
+        config.chmod(0o600)
+        notes = draft.notes
+    else:
+        mapping = MappingFile(config)
+        _, notes = mapping.import_ddl(project.ddl, project.dialect, "public", mapping.read()[1])
+    mapping = MappingFile(config)
+
+    def change(doc: Any) -> None:
+        if project.sources:
+            sources = doc.setdefault("dbt_sources", CommentedMap())
+            for k, v in project.sources.items():
+                sources[k] = v
+        if project.models:
+            queries = doc.setdefault("queries", [])
+            known = [q.get("path") if isinstance(q, dict) else q for q in queries]
+            if project.models not in known:
+                entry = CommentedMap()
+                entry["path"], entry["dialect"] = project.models, project.dialect
+                queries.append(entry)
+
+    mapping._edit(mapping.read()[1], change)
+    typer.echo(f"{config}: dbt sources drafted ({project.dialect}); rename the fake names before `generate`")
+    for note in notes + project.notes:
+        typer.echo(f"note: {note}", err=True)
+
+
 @command("export-names")
 def export_names(
     out: Annotated[Path, typer.Argument(help="CSV file to write (it holds real names: keep it private)")],

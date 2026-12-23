@@ -254,6 +254,9 @@ class ShadowConfig(Strict):
     allow_terms: list[str] = Field(default_factory=list, description="Real names the text scanner ignores")
     queries: list[str | QuerySource] = Field(default_factory=list, description="Globs of real SQL files")
     contracts: list[QueryContract] = Field(default_factory=list)
+    dbt_sources: dict[str, str] = Field(
+        default_factory=dict, description="dbt `source.table` -> real `schema.table`, when they differ"
+    )
     agent: AgentProfile = Field(default_factory=AgentProfile)
 
     # ---- lookups -------------------------------------------------------------------------------
@@ -339,10 +342,23 @@ class ShadowConfig(Strict):
     @model_validator(mode="after")
     def _validate(self) -> ShadowConfig:
         self._check_nested()
+        self._check_dbt_sources()
         self._check_duplicates()
         self._check_fake_names()
         self._check_references()
         return self
+
+    def _check_dbt_sources(self) -> None:
+        targets: set[str] = set()
+        for source, target in self.dbt_sources.items():
+            parts = target.lower().split(".")
+            if source.count(".") != 1 or len(parts) != 2 or tuple(parts) not in self.tables:
+                raise ValueError(
+                    f"dbt_sources: {source!r} must map source.table to a schema.table of the mapping"
+                )
+            if target.lower() in targets:
+                raise ValueError(f"dbt_sources: two sources map to {target!r}")
+            targets.add(target.lower())
 
     def _check_nested(self) -> None:
         """Dotted names are nested MongoDB fields: same depth on both sides, one fake name per prefix."""
