@@ -17,12 +17,13 @@ import uuid
 import duckdb
 import pytest
 import sqlglot
+import yaml
 from conftest import EXAMPLE
 from test_fuzz import Generator
 from test_fuzz_mongo import Generator as MongoGenerator
 from test_fuzz_mongo import _config, _rename, _twin, _values
 
-from shadowmap.config import load_config
+from shadowmap.config import ShadowConfig, load_config
 from shadowmap.errors import ShadowmapError
 from shadowmap.rewriter import Rewriter
 from shadowmap.synth_db import populate
@@ -235,3 +236,55 @@ def test_mongodb_translation_keeps_documents(mongo):
             differ += 1
     # A $limit after ties may keep different documents on each side: MongoDB does not fix which.
     assert differ <= len(pairs) // 100, differ
+
+
+def _jsonb_path(rng, leaf: str) -> str:
+    """One PostgreSQL spelling of a JSON path, chosen at random."""
+    parts = leaf.split(".")
+    quoted = ", ".join(f"'{p}'" for p in parts)
+    return rng.choice(
+        [
+            f"c.profil->>'{parts[0]}'" if len(parts) == 1 else f"c.profil->'{parts[0]}'->>'{parts[1]}'",
+            "c.profil #>> '{" + ",".join(parts) + "}'",
+            f"jsonb_extract_path_text(c.profil, {quoted})",
+            "(c.profil #> '{" + ",".join(parts) + "}')::text",
+            f"jsonb_extract_path(c.profil, {quoted})::text",
+        ]
+    )
+
+
+def test_postgres_json_paths_keep_rows(postgres):
+    raw = yaml.safe_load((EXAMPLE / "shadowmap.yaml").read_text())
+    raw["mask_numbers"] = False
+    keys = {
+        "adresse": "address",
+        "adresse.ville": "address.city",
+        "adresse.cp": "address.zip",
+        "canal": "channel",
+    }
+    raw["schemas"][0]["tables"][0]["columns"].append(
+        {"real": "profil", "fake": "profile", "type": "JSON", "keys": keys}
+    )
+    config = ShadowConfig.model_validate(raw)
+    schema, table = raw["schemas"][0]["real"], raw["schemas"][0]["tables"][0]["real"]
+    rng = random.Random(1)
+    rows = []
+    for i in range(30):
+        doc = {"adresse": {"ville": rng.choice(["Tours", "Blois"]), "cp": str(rng.randint(1, 4))}}
+        if rng.random() < 0.7:
+            doc["canal"] = rng.choice(["mail", "sms"])
+        rows.append(f"({i}, '{json.dumps(doc)}'::jsonb)")
+    code, out = postgres(
+        f"CREATE SCHEMA {schema}; CREATE TABLE {schema}.{table} (id_client int, profil jsonb);"
+        f"INSERT INTO {schema}.{table} VALUES {', '.join(rows)};"
+    )
+    assert code == 0, out[-500:]
+    for _ in range(QUERIES):
+        shown = _jsonb_path(rng, rng.choice(["adresse.ville", "adresse.cp", "canal"]))
+        kept = _jsonb_path(rng, rng.choice(["canal", "adresse.cp"]))
+        sql = (
+            f"SELECT c.id_client, {shown} AS v FROM {schema}.{table} c WHERE {kept} IS NOT NULL ORDER BY 1, 2"
+        )
+        rewriter = Rewriter(config).using("postgres")
+        back = rewriter.reverse(rewriter.forward(sql))
+        assert postgres(sql) == postgres(back), (sql, back)
