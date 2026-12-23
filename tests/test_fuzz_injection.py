@@ -72,7 +72,7 @@ def _spell(rng, word):
     )
 
 
-@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres", "oracle"])
 def test_injected_real_names_never_pass(raw, dialect):
     from shadowmap.config import ShadowConfig
 
