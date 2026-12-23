@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import io
@@ -75,6 +76,23 @@ def _follow_prefix(doc: Any, path: list[Any], old: str, new: str) -> None:
             fake = str(column.get("fake", ""))
             if fake.startswith(before + "."):
                 column["fake"] = after + fake[len(before) :]
+
+
+def _keep_parents(first: str, current: str, requested: str) -> str:
+    """Parent levels the change leaves as they were keep their current name, renamed by a sibling meanwhile.
+
+    Without this, the second of two sibling changes saved together put the old parent name back.
+    """
+    a, b, c = first.split("."), current.split("."), requested.split(".")
+    if not len(a) == len(b) == len(c):
+        return requested
+    return ".".join([b[i] if c[i] == a[i] else c[i] for i in range(len(c) - 1)] + [c[-1]])
+
+
+def _at(doc: Any, path: list[Any]) -> Any:
+    for step in path:
+        doc = doc[step]
+    return doc
 
 
 def _empty(value: Any) -> bool:
@@ -171,6 +189,7 @@ class MappingFile:
         """Apply `[{path, fake}]`, validate the whole mapping, then replace the file atomically."""
 
         def change(doc: Any) -> None:
+            original = copy.deepcopy(doc)
             for item in changes:
                 path, fake = item.get("path"), item.get("fake")
                 if not isinstance(path, list) or not path or not isinstance(fake, str):
@@ -186,16 +205,15 @@ class MappingFile:
                     if not isinstance(node, dict) or path[-1] not in node:
                         raise ConfigError(f"no mapping entry at {path!r}")
                     old = str(node[path[-1]])
-                    if path[0] != "functions" and "." in old:
-                        # A nested key keeps its parent's fake path, whatever the order of the changes.
-                        fake = old.rsplit(".", 1)[0] + "." + fake.rsplit(".", 1)[-1]
                     if path[0] != "functions":
+                        fake = _keep_parents(str(_at(original, path)), old, fake)
                         # Nested keys share their parent's fake name: renaming the parent renames them.
                         for key, value in list(node.items()):
                             if str(value).startswith(old + "."):
                                 node[key] = fake + str(value)[len(old) :]
                     node[path[-1]] = fake
                 elif isinstance(node, dict) and "fake" in node:
+                    fake = _keep_parents(str(_at(original, path)["fake"]), str(node["fake"]), fake)
                     _follow_prefix(doc, path, str(node["fake"]), fake)
                     node["fake"] = fake
                 else:

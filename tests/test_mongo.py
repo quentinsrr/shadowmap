@@ -427,3 +427,22 @@ def test_renaming_a_parent_field_renames_its_siblings(tmp_path):
     columns = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"]
     assert {c["real"]: c["fake"] for c in columns}["site.region"] == "place.area"
     assert name_warnings("_id", "_id") == [] and name_warnings("cost", "cost")
+
+
+@pytest.mark.parametrize("parent_first", [True, False])
+def test_sibling_changes_saved_together_keep_the_new_parent(tmp_path, parent_first):
+    """The page sends every edited row; a sibling still showing the old parent must not undo its rename."""
+    from shadowmap.mapping_file import MappingFile
+
+    path = tmp_path / "shadowmap.yaml"
+    path.write_text("seed: 3\nschemas:" + CRM)
+    mapping = MappingFile(path)
+    rows = {r["real"]: r for r in mapping.rows()["rows"]}
+    changes = [
+        {"path": rows["site.city"]["path"], "fake": "place.town"},
+        {"path": rows["site.region"]["path"], "fake": "location.zone"},
+    ]
+    mapping.rename(changes if parent_first else changes[::-1], mapping.read()[1])
+    columns = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"]
+    fakes = {c["real"]: c["fake"] for c in columns}
+    assert fakes["site.city"] == "place.town" and fakes["site.region"] == "place.zone"
