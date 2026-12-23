@@ -202,3 +202,28 @@ def test_renaming_parent_and_child_together(raw, tmp_path, parent_first):
     mapping.rename(changes if parent_first else changes[::-1], mapping.read()[1])
     saved = yaml.safe_load(path.read_text())["schemas"][0]["tables"][0]["columns"][-1]["keys"]
     assert saved == {"adresse": "k01", "adresse.ville": "k01.k01"}
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql", "translated"),
+    [
+        ("mysql", "SELECT c.profil->>'$.adresse.ville' FROM boutique_prod.tbl_clients c", True),
+        ("mysql", "SELECT JSON_EXTRACT(c.profil, '$.adresse') FROM boutique_prod.tbl_clients c", True),
+        ("sqlite", "SELECT json_extract(c.profil, '$.adresse.ville') FROM boutique_prod.tbl_clients c", True),
+        (
+            "bigquery",
+            "SELECT JSON_VALUE(c.profil, '$.adresse.ville') FROM boutique_prod.tbl_clients c",
+            False,
+        ),
+        ("snowflake", "SELECT c.profil:adresse.ville FROM boutique_prod.tbl_clients c", False),
+    ],
+)
+def test_json_paths_by_dialect(json_config, dialect, sql, translated):
+    rewriter = Rewriter(json_config).using(dialect)
+    if not translated:
+        with pytest.raises(ShadowmapError):
+            rewriter.forward(sql)
+        return
+    fake = rewriter.forward(sql)
+    assert "address" in fake and not LeakGuard(json_config).scan_text(fake)
+    assert "adresse" in rewriter.reverse(fake)

@@ -30,6 +30,7 @@ TECHNICAL = {
 }
 
 
+JSON_REFUSED = {"bigquery", "snowflake"}
 JSONB_PATH_CALLS = {"JSONB_EXTRACT_PATH", "JSONB_EXTRACT_PATH_TEXT"}
 JSON_CALLS = {"JSON_VALUE", "JSON_QUERY", "JSON_EXISTS"}
 JSON_EXTRACTS = (exp.JSONExtract, exp.JSONExtractScalar, exp.JSONValue)
@@ -710,6 +711,9 @@ class Resolver:
     def _json_base(
         self, base: exp.Expression, scope: Scope, ctes: Ctes, alias_first: bool
     ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
+        if self.config.real_dialect in JSON_REFUSED:
+            # sqlglot writes their paths in forms it cannot read back (`JSON_VALUE(...) ->> '$'`).
+            raise UnsupportedSQLError(f"JSON paths are not supported on {self.config.real_dialect}")
         while isinstance(base, exp.Paren):
             base = base.this
         if isinstance(base, JSON_EXTRACTS) and isinstance(base.args.get(_json_arg(base)), exp.JSONPath):
