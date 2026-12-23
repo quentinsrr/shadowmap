@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import uuid
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -74,10 +75,26 @@ def _fill(pattern: str, rng: random.Random) -> str:
     return "".join(rng.choice(table[ch]) if ch in table else ch for ch in pattern)
 
 
+_DECIMAL = re.compile(r"(?:DECIMAL|NUMERIC|NUMBER)\s*\(\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?\)", re.IGNORECASE)
+
+
+def _decimal(type_: str) -> tuple[float, int] | None:
+    """Largest absolute value and scale a DECIMAL(p, s) holds, or None for another type."""
+    m = _DECIMAL.search(type_)
+    if not m:
+        return None
+    precision, scale = int(m[1]), int(m[2] or 0)
+    return 10.0 ** (precision - scale) - 10.0**-scale, max(scale, 0)
+
+
 def _number(c: Column, rng: random.Random) -> float:
     s = c.synth
     low = c.min if c.min is not None else 0.0
     high = c.max if c.max is not None else max(low, 0.0) + 1000.0
+    if bounds := _decimal(c.type):
+        # The default range must fit the declared precision: DECIMAL(3,2) holds at most 9.99.
+        low, high = max(low, -bounds[0]), min(high, bounds[0])
+        high = max(high, low)
     if s.distribution == "normal":
         mean = s.mean if s.mean is not None else (low + high) / 2
         std = s.std if s.std is not None else (high - low) / 6
@@ -96,7 +113,11 @@ def _value(c: Column, rng: random.Random, row: int) -> Any:
             return row + 1
         return round(_number(c, rng))
     if family == "float":
-        return round(_number(c, rng), 2)
+        bounds = _decimal(c.type)
+        if bounds is None:
+            return round(_number(c, rng), 2)
+        limit, scale = bounds
+        return max(min(round(_number(c, rng), scale), limit), -limit)  # rounding may cross the limit
     if family == "bool":
         return rng.random() < 0.5
     if family == "uuid":
