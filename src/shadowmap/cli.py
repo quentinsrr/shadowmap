@@ -175,6 +175,8 @@ def generate(
             + (" (empty on purpose: rows: 0, a target your queries fill)" if n == 0 else "")
         )
     typer.echo(f"{files} query file(s), leak scan passed, workspace ready: {out}")
+    if not files:
+        typer.echo("note: no query for the agent; list your SQL files under `queries`", err=True)
 
 
 @command()
