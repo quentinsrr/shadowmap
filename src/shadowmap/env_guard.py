@@ -115,7 +115,7 @@ BOILERPLATE = frozenset(
     "database queries work dialect variables environment rules one statement per file only from no "
     "templating are col collection collections compare constants dotted fields files find its jsonl "
     "keys lists masked mongo mongodb nested other outside projection refused rely run shadowmap sort stages "
-    "the their them way lacks live oracle there which".split()
+    "the their them way lacks live oracle there which put new too elsewhere not reviewed".split()
 )
 
 
