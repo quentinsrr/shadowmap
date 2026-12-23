@@ -18,7 +18,7 @@ import duckdb
 from sqlglot import exp
 
 from .errors import ShadowmapError, UnknownIdentifierError, UnsupportedSQLError
-from .resolver import Out, Resolver, Statement
+from .resolver import Out, Resolver, Statement, _hint
 
 if TYPE_CHECKING:
     from .rewriter import Rewriter, Side
@@ -146,7 +146,8 @@ class Models:
         if side == "fake":
             real = self.rewriter.store.aliases.get(name.lower())
             if real is None or real not in models:
-                raise UnknownIdentifierError(f"ref to an unknown model {name!r}")
+                fakes = [f for f, r in self.rewriter.store.aliases.items() if r in models]
+                raise UnknownIdentifierError(f"ref to an unknown model {name!r}" + _hint(name.lower(), fakes))
             return real
         if name not in models:
             raise UnknownIdentifierError("ref to an unknown model")

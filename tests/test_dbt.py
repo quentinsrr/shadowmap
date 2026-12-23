@@ -265,3 +265,12 @@ def test_sources_blocks_round_trip():
     # without dbt_sources the source name cannot be told from the schema
     with pytest.raises(UnsupportedSQLError, match="dbt_sources"):
         rewriter().using("dbt").forward(SOURCES)
+
+
+def test_an_unknown_ref_suggests_a_close_fake_model():
+    r = rewriter()
+    fake = r.file_name("stg_clients")
+    r.forward(MODELS["clients_platine"])
+    with pytest.raises(UnknownIdentifierError, match=f"did you mean '{fake}'") as err:
+        r.reverse("select 1 from {{ ref('" + fake[:-1] + "') }}")
+    assert "stg_clients" not in str(err.value)
