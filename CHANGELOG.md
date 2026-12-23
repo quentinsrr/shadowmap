@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `SHADOWMAP_REAL=1 pytest tests/test_real_engines.py`: round trips checked on PostgreSQL 17, Oracle 23ai and
+  MongoDB 7, each in a throwaway Docker container.
+
 ## 0.7.0
 
 ### Added
