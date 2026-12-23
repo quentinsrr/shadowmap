@@ -131,6 +131,22 @@ queries:
 Pseudonyms are shared. A real file is translated back in the dialect of its pattern; a new file written by the
 agent goes back in the dialect of the database it reads. A query mixing databases of different dialects is refused.
 
+### dbt models
+
+Query files may be dbt models: `{{ ref('model') }}`, `{{ source('schema', 'table') }}` and a leading
+`{{ config(...) }}` (`materialized`, `unique_key`, `incremental_strategy`, `on_schema_change`) are translated.
+A ref reads the output columns of the model it names, from that model's own file (the file stem is the model
+name), and becomes `{{ ref('<pseudonym>') }}`; a source becomes `{{ source('<fake schema>', '<fake table>') }}`,
+so the source name must be the schema name. Jinja comments are dropped. Any other Jinja (`{% if
+is_incremental() %}`, `{{ this }}`, `var()`, macros) is refused.
+
+```yaml
+queries: ["dbt_project/models/**/*.sql"]
+```
+
+In the workspace every model is also a view, `dbt_models."<pseudonym>"`, so that `validate` and review run models
+that read other models on the mock data.
+
 ### MongoDB
 
 A schema with `dialect: mongodb` is a MongoDB database: its tables are collections, its columns are fields, and

@@ -12,7 +12,7 @@ from typing import IO, Any
 
 import duckdb
 
-from . import __version__
+from . import __version__, dbt
 from .config import ShadowConfig
 from .contracts import check_query
 from .env_guard import LeakGuard
@@ -92,7 +92,8 @@ class McpServer:
             if len(found := self.rewriter.analyze(args["sql"], "fake")) != 1 or found[0].target:
                 raise ShadowmapError("run_query accepts a single SELECT")
             with open_sandbox(self.database, self.config, read_only=True) as con:
-                cursor = con.execute(args["sql"])
+                sql = dbt.executable(args["sql"]) if dbt.is_template(args["sql"]) else args["sql"]
+                cursor = con.execute(sql)
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchmany(MAX_ROWS + 1)
             result = {"columns": columns, "rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS}

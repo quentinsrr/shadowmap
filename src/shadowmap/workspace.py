@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .config import MONGODB, ShadowConfig
+from .dbt import create_model_views, is_template
 from .env_guard import LeakGuard, mock_env, render_env
 from .errors import ConfigError
 from .rewriter import Rewriter
@@ -106,6 +107,15 @@ def build_workspace(
                 translator.forward(sql), encoding="utf-8"
             )
         counts = build_database(config, stage / DATABASE, stage / "mongo")
+        models = {
+            rewriter.file_name(stem): (stage / "sql" / f"{rewriter.file_name(stem)}.sql").read_text(
+                encoding="utf-8"
+            )
+            for stem, sql in (queries or {}).items()
+            if is_template(sql)
+        }
+        if models:
+            create_model_views(stage / DATABASE, models)
         guard.enforce(guard.scan_tree(stage))
         if out.exists():
             shutil.rmtree(out)

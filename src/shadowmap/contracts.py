@@ -9,6 +9,7 @@ import duckdb
 from pydantic import BaseModel, Field
 from sqlglot import exp
 
+from . import dbt
 from .config import MONGODB, TYPE_FAMILIES, OutputColumn, QueryContract, ShadowConfig, TableKey
 from .errors import ShadowmapError
 from .rewriter import Rewriter
@@ -170,6 +171,8 @@ def check_query(
     """Shadow check of one mock statement. Writes are rolled back."""
     rewriter = rewriter or Rewriter(config)
     report = Report(subject=subject)
+    if dbt.is_template(sql):
+        return _check_model(con, config, sql, contract, rewriter, report)
     try:
         trees = rewriter.parse(sql, "fake")
     except ShadowmapError as e:
@@ -283,3 +286,35 @@ def check_mongo(
         except QueryError as e:
             report.add("execution", False, str(e))
     return report
+
+
+def _check_model(
+    con: duckdb.DuckDBPyConnection,
+    config: ShadowConfig,
+    text: str,
+    contract: QueryContract | None,
+    rewriter: Rewriter,
+    report: Report,
+) -> Report:
+    """A dbt model: translated through its template, run with refs reading the model views."""
+    try:
+        dbt.parse(text)
+    except ShadowmapError as e:
+        report.add("parse", False, str(e))
+        return report
+    report.add("parse", True)
+    if not check_projection(config, rewriter, text, report):
+        return report
+    con.execute("BEGIN")
+    try:
+        try:
+            con.execute(f"CREATE TEMP TABLE shadow_result AS {dbt.executable(text)}")
+        except duckdb.Error as e:
+            report.add("execution", False, str(e).splitlines()[0])
+            return report
+        report.add("execution", True)
+        if contract:
+            _check_result(con, contract, report)
+        return report
+    finally:
+        con.execute("ROLLBACK")

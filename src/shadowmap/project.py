@@ -59,9 +59,11 @@ class Context:
         if not agent_safe and (marker := agent_session(config.agent.markers)):
             raise ConfigError(REFUSAL.format(marker))
         base = path.resolve().parent
-        return cls(
+        ctx = cls(
             config, base, Rewriter(config, PseudonymStore.load(base / ".shadowmap" / "pseudonyms.json"))
         )
+        ctx.rewriter.models = ctx.queries  # dbt refs read the other query files
+        return ctx
 
     def guard(self) -> LeakGuard:
         return LeakGuard(self.config, real_env_values(self.config, self.base))

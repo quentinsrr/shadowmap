@@ -6,12 +6,14 @@ or that would come back different, raises instead of silently changing the query
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 
+from . import dbt
 from .config import MONGODB, ShadowConfig
 from .dialects import builtins, canonical, sqlglot_name
 from .env_guard import LeakGuard
@@ -45,6 +47,8 @@ class Rewriter:
         self.store = store if store is not None else PseudonymStore()
         self._guard = LeakGuard(config)
         self._siblings: dict[str, Rewriter] = {config.real_dialect: self}
+        #: Real dbt models by name (file stem), read on demand; set by the project.
+        self.models: Callable[[], dict[str, str]] = dict
 
     @property
     def dialect(self) -> str:
@@ -62,6 +66,7 @@ class Rewriter:
         if key not in self._siblings:
             sibling = Rewriter(self.config.model_copy(update={"real_dialect": key}), self.store)
             sibling._siblings = self._siblings
+            sibling.models = self.models
             self._siblings[key] = sibling
         return self._siblings[key]
 
@@ -98,8 +103,16 @@ class Rewriter:
     def _scratch(self) -> PseudonymStore:
         return PseudonymStore(None, dict(self.store.aliases), dict(self.store.literals))
 
+    def scratch(self) -> Rewriter:
+        """The same rewriter on a copy of the pseudonyms: checks must not record anything."""
+        other = Rewriter(self.config, self._scratch())
+        other.models = self.models
+        return other
+
     def analyze(self, sql: str, side: Side) -> list[Statement]:
         """Resolve every statement without rendering it. The pseudonym store is left untouched."""
+        if dbt.is_template(sql):
+            return dbt.analyze(self, sql, side)
         direction: Direction = "forward" if side == "real" else "reverse"
         return [Resolver(self.config, direction, self._scratch()).run(t) for t in self.parse(sql, side)]
 
@@ -165,15 +178,21 @@ class Rewriter:
 
     def forward(self, sql: str) -> str:
         # Comments are free text: they never cross from the real side to the agent.
+        if dbt.is_template(sql):
+            return dbt.forward(self, sql)
         out = ";\n\n".join(self._forward_one(t) for t in self.parse(sql, "real")) + ";\n"
         self._guard.enforce(self._guard.scan_text(out, "rewritten SQL"))
         return out
 
     def reverse(self, sql: str) -> str:
+        if dbt.is_template(sql):
+            return dbt.reverse(self, sql)
         return ";\n\n".join(self._reverse_one(t) for t in self.parse(sql, "fake")) + ";\n"
 
     def normalize(self, sql: str, side: Side = "real") -> str:
         """Canonical rendering, used to compare queries regardless of layout and comments."""
+        if dbt.is_template(sql):
+            return dbt.normalize(self, sql, side)
         return ";\n\n".join(self._render(t, side) for t in self.parse(sql, side)) + ";\n"
 
     def file_name(self, stem: str) -> str:
