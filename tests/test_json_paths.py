@@ -69,6 +69,25 @@ def test_postgres_path_operators_become_chains(json_config, op, tail):
 
 
 @pytest.mark.parametrize(
+    ("call", "tail"),
+    [("jsonb_extract_path_text", "->>"), ("jsonb_extract_path", "->"), ("json_extract_path_text", "->>")],
+)
+def test_postgres_path_functions_are_translated(json_config, call, tail):
+    rewriter = Rewriter(json_config).using("postgres")
+    fake = rewriter.forward(f"SELECT {call}(c.profil, 'adresse', 'ville') FROM boutique_prod.tbl_clients c")
+    assert "address" in fake and "city" in fake and not LeakGuard(json_config).scan_text(fake)
+    back = rewriter.reverse(fake)
+    assert "adresse" in back and "ville" in back
+
+
+def test_path_functions_with_indexes_are_refused(json_config):
+    with pytest.raises(ShadowmapError):
+        Rewriter(json_config).using("postgres").forward(
+            "SELECT jsonb_extract_path_text(c.profil, 'adresse', '0') FROM boutique_prod.tbl_clients c"
+        )
+
+
+@pytest.mark.parametrize(
     "path",
     ["'{adresse,0}'", "'{}'", "'{inconnu}'", "'{\"adresse\"}'"],
 )

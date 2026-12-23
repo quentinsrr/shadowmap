@@ -30,6 +30,7 @@ TECHNICAL = {
 }
 
 
+JSONB_PATH_CALLS = {"JSONB_EXTRACT_PATH", "JSONB_EXTRACT_PATH_TEXT"}
 JSON_CALLS = {"JSON_VALUE", "JSON_QUERY", "JSON_EXISTS"}
 JSON_EXTRACTS = (exp.JSONExtract, exp.JSONExtractScalar, exp.JSONValue)
 
@@ -583,6 +584,12 @@ class Resolver:
             return NO_ORIGIN
         if isinstance(node, (exp.JSONBExtract, exp.JSONBExtractScalar)):
             node = self._json_chain(node)
+        elif isinstance(node, exp.Anonymous) and node.name.upper() in JSONB_PATH_CALLS:
+            # jsonb_extract_path(_text)(col, 'a', 'b') is col #> / #>> '{a,b}'.
+            base, *rest = node.expressions or [None]
+            if base is None or not rest or not all(isinstance(k, exp.Literal) and k.is_string for k in rest):
+                raise UnsupportedSQLError("jsonb_extract_path needs constant keys")
+            node = self._chain(node, base, [k.this for k in rest], node.name.upper().endswith("_TEXT"))
         if isinstance(node, JSON_EXTRACTS) and isinstance(node.args.get(_json_arg(node)), exp.JSONPath):
             return self._json(node, scope, ctes, alias_first)[0]
         if isinstance(node, (exp.JSONPath, exp.JSONPathPart, exp.Command, exp.Hint)):
@@ -646,8 +653,11 @@ class Resolver:
     ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
         """Translate the keys of a JSON path through the `keys` of the JSON column it reads."""
         origins, keys, prefix = self._json_base(node.this, scope, ctes, alias_first)
-        if not isinstance(node, exp.JSONValue):
-            node.set("only_json_types", True)  # rendered as -> / ->> on every side, not as a function
+        path = node.args[_json_arg(node)]
+        if not isinstance(node, exp.JSONValue) and len(path.expressions) == 2:
+            # One key: rendered as -> / ->> on every side, not as a function. Never with more keys:
+            # PostgreSQL would get `->> 'a' ->> 'b'`, which applies the second step to text.
+            node.set("only_json_types", True)
         prefix = self._json_path(node.args[_json_arg(node)], keys, prefix)
         for key, child in node.args.items():
             if key not in ("this", _json_arg(node)) and isinstance(child, exp.Expression):
@@ -663,17 +673,19 @@ class Resolver:
         keys = (
             [k.strip() for k in text[1:-1].split(",")] if text.startswith("{") and text.endswith("}") else []
         )
-        if not keys or any(not k or k.isdigit() or any(ch in k for ch in '"{}\\') for k in keys):
-            # Numbers are array indexes or keys, depending on the value: no single chain says the same.
+        if any(ch in k for k in keys for ch in '"{}\\'):
             raise UnsupportedSQLError("this #> path is not supported, write it with -> and ->>")
-        chain = node.this
+        return self._chain(node, node.this, keys, isinstance(node, exp.JSONBExtractScalar))
+
+    def _chain(
+        self, node: exp.Expression, base: exp.Expression, keys: list[str], scalar: bool
+    ) -> exp.Expression:
+        if not keys or any(not k or k.isdigit() for k in keys):
+            # Numbers are array indexes or keys, depending on the value: no single chain says the same.
+            raise UnsupportedSQLError("this JSON path is not supported, write it with -> and ->>")
+        chain = base
         for i, key in enumerate(keys):
-            last = i == len(keys) - 1
-            kind = (
-                exp.JSONExtractScalar
-                if last and isinstance(node, exp.JSONBExtractScalar)
-                else exp.JSONExtract
-            )
+            kind = exp.JSONExtractScalar if scalar and i == len(keys) - 1 else exp.JSONExtract
             jpath = exp.JSONPath(expressions=[exp.JSONPathRoot(), exp.JSONPathKey(this=key)])
             chain = kind(this=chain, expression=jpath, only_json_types=True)
         node.replace(chain)
