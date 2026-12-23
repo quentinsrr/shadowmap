@@ -341,6 +341,7 @@ src/shadowmap/
 ruff check . && ruff format --check . && pytest
 SHADOWMAP_FUZZ=5000 pytest tests/test_fuzz.py   # random queries compared on two twin databases
 SHADOWMAP_REAL=1 pytest tests/test_real_engines.py   # same check on PostgreSQL 17, Oracle 23ai and MongoDB 7 in throwaway Docker containers
+                                                    # (also run weekly on GitHub: workflow real-engines)
 ```
 
 ## License
