@@ -5,7 +5,6 @@ from __future__ import annotations
 import glob
 import os
 import re
-from functools import lru_cache
 from collections import defaultdict
 from functools import cached_property, lru_cache
 from pathlib import Path
