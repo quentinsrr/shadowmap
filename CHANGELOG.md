@@ -4,7 +4,13 @@
 
 ### Added
 - `SHADOWMAP_REAL=1 pytest tests/test_real_engines.py`: round trips, JSON paths included, checked on PostgreSQL 17, Oracle 23ai and
-  MongoDB 7, each in a throwaway Docker container.
+  MongoDB 7, each in a throwaway Docker container; the mock MongoDB engine is compared with MongoDB too.
+  Also run weekly on GitHub (workflow `real-engines`).
+- `review` names SQL files left outside `sql/`, and warns when the mapping is newer than the workspace.
+
+### Changed
+- A folder or a missing file given as a query file gets a clear error instead of an OS error.
+- `generate` says why a table with `rows: 0` is empty. The workspace guide asks for new queries in `sql/`.
 
 ## 0.7.0
 
