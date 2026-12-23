@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.6.0
+
+### Added
+- **JSON columns**: a `type: JSON` column declares its keys under `keys` (dotted when nested). `->`, `->>`,
+  `JSON_VALUE`, `JSON_QUERY` and DuckDB `'$.a.b'` paths are translated key by key; undeclared keys stay
+  refused. The mock database fills JSON values with the fake keys and `manifest.json` lists them.
+- `import-ddl`: `json` and `jsonb` columns become `JSON`, with a note to declare their keys.
+- dbt: incremental models, source names that differ from schemas (`dbt_sources`), `import-dbt` from
+  `manifest.json` and `catalog.json`, property files (models and sources blocks).
+- `AGENTS.md` explains allowed values, JSON keys and masked string constants.
+
+### Reliability
+- Injection fuzz: real names slipped into aliases, literals, comments, function names and JSON keys, in
+  SQL and MongoDB, must be refused or leave nothing for the leak guard to find.
+- JSON differential fuzz: same rows on a real twin and on its translation.
+- Words of `AGENTS.md`, `manifest.json` and the DDL can no longer be taken for real names (a real table
+  named `collection` or `projection` blocked every workspace).
+
+### Performance
+- Leak scan: names are indexed by first word and length instead of one regex alternation. 600 KB against
+  30,000 names: 19 s to 0.1 s; text dense with names sharing a prefix stays linear (about 6 MB/s).
+- Mock data: one list per column with `UNNEST`, no pydantic equality in the row loop, self references
+  without rescanning earlier rows. 300 tables: 9.8 s to 2.3 s; 200,000 rows x 10 columns: 18 s to 3.8 s.
+
+### Documentation
+- README: JSON columns, limits updated for dbt, MongoDB and property files, measured scale figures.

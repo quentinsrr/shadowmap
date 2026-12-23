@@ -10,5 +10,5 @@ from .rewriter import Rewriter
 logging.getLogger("sqlglot").addHandler(logging.NullHandler())
 logging.getLogger("sqlglot").propagate = False
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = ["PseudonymStore", "Rewriter", "ShadowConfig", "load_config", "__version__"]
