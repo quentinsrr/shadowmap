@@ -31,6 +31,10 @@ Rules: one statement per file, only tables and columns from `schema.sql`, no tem
 A MongoDB query file is one JSON object: `{"collection": ..., "find": {...}, "projection": {...},
 "sort": {...}, "limit": n}` or `{"collection": ..., "aggregate": [stages]}`.
 Run one on the mock collections with `shadowmap mongo-run sql/<file>.json -w .`.
+
+`manifest.json` lists, for each column, its `allowed` values and, for a JSON column, its `json_keys`
+(dotted when nested): read them with `col->>'$.a.b'`. Other keys are refused.
+String constants outside `allowed` are masked on the way: compare them, do not rely on their text.
 """
 
 

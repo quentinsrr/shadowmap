@@ -113,7 +113,9 @@ BOILERPLATE = frozenset(
     "agents md manifest json schema sql shadow duckdb env generator tables table rows columns name type "
     "nullable primary key references allowed mock workspace everything here synthetic names values data "
     "database queries work dialect variables environment rules one statement per file only from no "
-    "templating".split()
+    "templating are col collection collections compare constants dotted fields files find its jsonl "
+    "keys lists masked mongo mongodb nested other outside projection refused rely run shadowmap sort stages "
+    "the their them way".split()
 )
 
 
