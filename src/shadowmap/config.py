@@ -536,7 +536,10 @@ def load_config(path: str | Path) -> ShadowConfig:
     try:
         return ShadowConfig.model_validate(data)
     except ValidationError as e:
-        lines = [f"  {'.'.join(map(str, d['loc'])) or 'config'}: {d['msg']}" for d in e.errors()]
+        lines = [
+            f"  {'.'.join(map(str, d['loc'])) or 'config'}: {d['msg'].removeprefix('Value error, ')}"
+            for d in e.errors()
+        ]
         raise ConfigError(f"invalid {path}:\n" + "\n".join(lines)) from e
 
 

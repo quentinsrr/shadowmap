@@ -415,4 +415,5 @@ def schema_dialects(doc: Any, value: Any) -> None:
 
 def _message(error: Any) -> str:
     where = ".".join(str(p) for p in error.get("loc", ()))
-    return f"{where}: {error['msg']}" if where else str(error["msg"])
+    msg = str(error["msg"]).removeprefix("Value error, ")
+    return f"{where}: {msg}" if where else msg
