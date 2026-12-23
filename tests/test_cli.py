@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 
 import pytest
@@ -328,3 +329,12 @@ def test_review_names_query_files_left_outside_sql(tmp_path):
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "b.sql").write_text("SELECT 1")
     assert stray_queries(tmp_path) == ["draft.sql", "notes/b.sql"]
+
+
+def test_review_warns_when_the_mapping_is_newer(project):
+    ws = project / "ws"
+    run("generate", "-o", ws)
+    assert "regenerate" not in run("review", "-w", ws)
+    later = (ws / "manifest.json").stat().st_mtime + 10
+    os.utime("shadowmap.yaml", (later, later))
+    assert "mapping changed after the workspace was generated" in run("review", "-w", ws)
