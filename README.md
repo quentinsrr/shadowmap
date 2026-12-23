@@ -71,12 +71,12 @@ every section of the file.
 | `init` | starter mapping with a random seed, or drafted with `--from-ddl` | no |
 | `generate` | build the workspace, optionally a slice (`--table`, `--depth`) | yes |
 | `rewrite` | real SQL to mock SQL | yes |
-| `review` | changed files with checks and real diffs; `--apply` writes accepted ones | **no** |
+| `review` | changed files with checks and real diffs; `--apply` writes accepted ones; names SQL files left outside `sql/` and warns when the workspace is older than the mapping | **no** |
 | `coverage` | tries to translate every real query; prints counts by failure kind only, safe to share; `--details` names files | **no** |
 | `import-ddl` | add the schemas of another database, with its dialect | no |
 | `import-dbt` | draft the mapping of a dbt project: sources, source names, models | no |
 | `export-names` / `import-names` | rename fake names in bulk through a CSV (kind, scope, real, fake); also in the page | no |
-| `scan` | look for real names, real values and secrets in any files before sharing them | no |
+| `scan` | look for real names, real values and secrets in any files before sharing them; gives line numbers, never the text | no |
 | `mongo-run` | run a MongoDB query file on the mock collections of a workspace | yes |
 | `projects` | list, `add` or `remove` the projects known to this machine (paths only) | no |
 | `doctor` | check Python, the sandbox (bubblewrap, user namespaces), socat and a terminal | no |
