@@ -338,3 +338,10 @@ def test_review_warns_when_the_mapping_is_newer(project):
     later = (ws / "manifest.json").stat().st_mtime + 10
     os.utime("shadowmap.yaml", (later, later))
     assert "mapping changed after the workspace was generated" in run("review", "-w", ws)
+
+
+def test_scan_gives_line_numbers_not_text(project):
+    notes = project / "notes.md"
+    notes.write_text("intro\nla table tbl_clients\nfin\n")
+    out = run("scan", notes, code=1)
+    assert "line 2" in out and "tbl_clients" not in out.replace(str(notes), "")

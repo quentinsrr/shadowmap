@@ -7,6 +7,7 @@
   MongoDB 7, each in a throwaway Docker container; the mock MongoDB engine is compared with MongoDB too.
   Also run weekly on GitHub (workflow `real-engines`).
 - `review` names SQL files left outside `sql/`, and warns when the mapping is newer than the workspace.
+- `scan` gives the line numbers of each finding, never the text found.
 
 ### Changed
 - A folder or a missing file given as a query file gets a clear error instead of an OS error.

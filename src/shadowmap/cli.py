@@ -671,10 +671,24 @@ def scan(
         else:
             raise ConfigError(f"{path} does not exist")
     for finding in findings:
-        typer.echo(str(finding))
+        typer.echo(str(finding) + _finding_lines(guard, Path(finding.location), finding.kind))
     typer.echo(f"{len(findings)} finding(s)" if findings else "nothing found", err=True)
     if findings:
         raise typer.Exit(1)
+
+
+def _finding_lines(guard: LeakGuard, path: Path, kind: str, most: int = 10) -> str:
+    """Line numbers to look at in a text file: they say where, never what."""
+    if not path.is_file() or path.suffix == ".duckdb":
+        return ""
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    hits = [
+        n for n, line in enumerate(text.splitlines(), 1) if any(f.kind == kind for f in guard.scan_text(line))
+    ]
+    if not hits:
+        return ""
+    shown = ", ".join(map(str, hits[:most])) + (", ..." if len(hits) > most else "")
+    return f", line {shown}" if len(hits) == 1 else f", lines {shown}"
 
 
 @command(context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
