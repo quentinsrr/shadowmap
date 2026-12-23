@@ -114,8 +114,9 @@ def _literal(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def test_postgres_round_trip_keeps_rows(postgres):
-    config = load_config(EXAMPLE / "shadowmap.yaml").model_copy(update={"mask_numbers": False})
+@pytest.mark.parametrize("masked", [False, True], ids=["plain", "masked-numbers"])
+def test_postgres_round_trip_keeps_rows(postgres, masked):
+    config = load_config(EXAMPLE / "shadowmap.yaml").model_copy(update={"mask_numbers": masked})
     setup = []
     for schema, table, columns, rows in _real_tables(config):
         setup.append(f"CREATE SCHEMA IF NOT EXISTS {schema};")
