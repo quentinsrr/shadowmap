@@ -25,6 +25,7 @@ from test_fuzz_mongo import _config, _rename, _twin, _values
 
 from shadowmap.config import ShadowConfig, load_config
 from shadowmap.errors import ShadowmapError
+from shadowmap.mongo_eval import Engine, NotRunnable, QueryError
 from shadowmap.rewriter import Rewriter
 from shadowmap.synth_db import populate
 
@@ -201,7 +202,7 @@ def _norm(value):
     return value
 
 
-def test_mongodb_translation_keeps_documents(mongo):
+def test_mongodb_translation_keeps_documents(mongo, tmp_path):
     config = _config()
     twin = _twin(random.Random(0))
     mock = {"requests": [_rename(d, config, "tickets") for d in twin["tickets"]],
@@ -233,13 +234,31 @@ def test_mongodb_translation_keeps_documents(mongo):
             return renamed.get(v, renamed.get(v.lower(), v).upper() if v.isupper() else v)
         return v
 
-    differ = 0
+    for coll, docs in twin.items():
+        path = tmp_path / "mongo" / "db" / f"{coll}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(d) for d in docs))
+    engine = Engine(tmp_path)
+
+    differ = engine_differ = ran = 0
     for (query, _), (real, fake) in zip(pairs, json.loads(out.strip().splitlines()[-1]), strict=True):
         want, got = _norm(mapped(_values(real))), _norm(_values(fake))
         if want != got and not (_unordered(query) and sorted(map(repr, want)) == sorted(map(repr, got))):
             differ += 1
+        # The mock engine the agent uses must agree with MongoDB itself.
+        try:
+            mine = _norm(_values(json.loads(json.dumps(engine.run(query), default=str))))
+        except (NotRunnable, QueryError):
+            continue
+        ran += 1
+        theirs = _norm(_values(real))
+        if mine != theirs and not (
+            _unordered(query) and sorted(map(repr, mine)) == sorted(map(repr, theirs))
+        ):
+            engine_differ += 1
     # A $limit after ties may keep different documents on each side: MongoDB does not fix which.
     assert differ <= len(pairs) // 100, differ
+    assert ran > len(pairs) * 0.9 and engine_differ <= len(pairs) // 100, (ran, engine_differ)
 
 
 def _jsonb_path(rng, leaf: str) -> str:
