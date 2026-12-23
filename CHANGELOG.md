@@ -4,6 +4,7 @@
 
 ### Added
 - Page and CSV: JSON keys are rows that can be renamed; renaming a parent key renames its nested keys.
+- Page: a new parent name shows at once on nested JSON keys and MongoDB fields, before saving.
 
 ### Fixed
 - Page: renaming sibling MongoDB fields or JSON keys in one save no longer puts back the old parent name.
