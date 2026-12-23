@@ -625,7 +625,10 @@ class Resolver:
             if name.lower() in self.functions:
                 node.set("this", self.functions[name.lower()])
             elif name.upper() not in self.builtins:
-                raise UnknownIdentifierError(f"function {name!r} is not declared under `functions`")
+                known = [*self.functions, *(b.lower() for b in self.builtins)]
+                raise UnknownIdentifierError(
+                    f"function {name!r} is not declared under `functions`" + _hint(name.lower(), known)
+                )
         if isinstance(node, exp.Window):
             for key in ("this", "alias"):
                 if isinstance(node.args.get(key), exp.Identifier):
