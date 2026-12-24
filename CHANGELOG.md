@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- GUI: choose the workspace folder of a new project, edit the name and paths of a project ("Edit paths"), and set default folders for new projects and workspaces (Settings, Interface). Two projects can no longer share or nest workspaces.
+- GUI: choose the workspace folder of a new project, edit the name and paths of a project ("Edit paths"), and set default folders for new projects and workspaces (Projects page). Two projects can no longer share or nest workspaces.
 - GUI: concurrent requests no longer fail with "connection is busy" (DuckDB lookups use private connections).
 
 ### Added

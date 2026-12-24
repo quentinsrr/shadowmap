@@ -794,15 +794,7 @@ views.settings = async () => {
   const refresh = el("select", { onchange: () => { prefs.autoRefresh = +refresh.value; savePrefs(); } },
     [[0, "Off"], [15, "Every 15 s"], [30, "Every 30 s"], [60, "Every minute"]].map(([n, l]) => el("option", { value: n }, l)));
   refresh.value = String(prefs.autoRefresh);
-  const folderPref = (key, placeholder, title) => {
-    const input = pathInput(prefs[key], placeholder, title, "dir", "all");
-    input.input.addEventListener("change", () => { prefs[key] = input.input.value.trim(); savePrefs(); });
-    input.input.addEventListener("input", () => { prefs[key] = input.input.value.trim(); savePrefs(); });
-    return input;
-  };
   const interface_ = el("div", { class: "form" },
-    field("New projects", folderPref("projectsRoot", "~/shadowmap-projects", "Default folder for private files"), "Default folder for the private files of a new project: one sub-folder per project."),
-    field("New workspaces", folderPref("workspacesRoot", "empty: inside the private folder", "Default folder for workspaces"), "Default folder for the fake copies the agent works in. Empty: inside each private folder."),
     field("Theme", theme), field("Default review view", view),
     field("Confirm before applying", el("label", { class: "switch" }, confirmBox, "Ask before writing real files")),
     field("Expand files", el("label", { class: "switch" }, expand, "Open every file in the review")),
@@ -872,6 +864,11 @@ views.sources = async () => {
 };
 
 // ---- projects -------------------------------------------------------------------------------
+function folderPref(key, placeholder, title, onChange) {
+  const input = pathInput(prefs[key], placeholder, title, "dir", "all");
+  input.input.addEventListener("input", () => { prefs[key] = input.input.value.trim(); savePrefs(); onChange(); });
+  return input;
+}
 function editProject(p, box) {
   if (box.querySelector(".form")) return;
   const name = el("input", { type: "text", value: p.name, spellcheck: "false" });
@@ -909,15 +906,24 @@ views.projects = async () => {
 
   // new project
   const name = el("input", { type: "text", placeholder: "my-project", spellcheck: "false" });
-  const root = (prefs.projectsRoot || "~/shadowmap-projects").replace(/\/+$/, "");
-  const wsRoot = (prefs.workspacesRoot || "").replace(/\/+$/, "");
-  const dir = pathInput("", `${root}/my-project`, "Folder for the private files (mapping, pseudonyms)", "dir", "all");
-  const ws = pathInput("", wsRoot ? `${wsRoot}/my-project` : "default: workspace inside the private folder", "Folder of the agent workspace", "dir", "all");
-  name.addEventListener("input", () => {
+  const root = () => (prefs.projectsRoot || "~/shadowmap-projects").replace(/\/+$/, "");
+  const wsRoot = () => (prefs.workspacesRoot || "").replace(/\/+$/, "");
+  const dir = pathInput("", "", "Folder for the private files (mapping, pseudonyms)", "dir", "all");
+  const ws = pathInput("", "", "Folder of the agent workspace", "dir", "all");
+  const prefill = () => {
     const n = name.value.trim();
-    if (!dir.input.dataset.touched) dir.input.value = n ? `${root}/${n}` : "";
-    if (!ws.input.dataset.touched && wsRoot) ws.input.value = n ? `${wsRoot}/${n}` : "";
-  });
+    dir.input.placeholder = `${root()}/${n || "my-project"}`;
+    ws.input.placeholder = wsRoot() ? `${wsRoot()}/${n || "my-project"}` : "default: workspace inside the private folder";
+    if (!dir.input.dataset.touched) dir.input.value = n ? `${root()}/${n}` : "";
+    if (!ws.input.dataset.touched) ws.input.value = n && wsRoot() ? `${wsRoot()}/${n}` : "";
+  };
+  prefill();
+  name.addEventListener("input", prefill);
+  const defaults = el("div", { class: "form" },
+    el("label", {}, "Private files"), el("div", {}, folderPref("projectsRoot", "~/shadowmap-projects", "Default folder for private files", prefill),
+      el("div", { class: "help" }, "Each new project gets a sub-folder here, named after it.")),
+    el("label", {}, "Workspaces"), el("div", {}, folderPref("workspacesRoot", "empty: inside each private folder", "Default folder for workspaces", prefill),
+      el("div", { class: "help" }, "The fake copies the agent works in, one sub-folder per project. Saved in this browser.")));
   dir.input.addEventListener("input", () => { dir.input.dataset.touched = "1"; });
   ws.input.addEventListener("input", () => { ws.input.dataset.touched = "1"; });
   const dbs = el("div", { class: "rows" });
@@ -965,10 +971,11 @@ views.projects = async () => {
 
   fill(page, head("Projects", "Each project keeps its private files in its own folder. The list only stores paths."),
     el("section", { class: "card" }, el("header", {}, el("h2", {}, "Your projects")), cards),
+    card("Default folders", defaults),
     card("New project", el("div", { class: "form" },
       el("label", {}, "Name"), el("div", {}, name),
       el("label", {}, "Private folder"), el("div", {}, dir, el("div", { class: "help" }, "Holds shadowmap.yaml and the pseudonyms. Keep it outside your repositories.")),
-      el("label", {}, "Workspace"), el("div", {}, ws, el("div", { class: "help" }, "The fake copy the agent works in. Empty: a workspace folder inside the private folder. Default folders: Settings, Interface.")),
+      el("label", {}, "Workspace"), el("div", {}, ws, el("div", { class: "help" }, "The fake copy the agent works in. Empty: a workspace folder inside the private folder.")),
       el("label", {}, "Databases"), el("div", {}, dbs, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => addDb("oracle") }, "Add a database")),
         el("div", { class: "help" }, "One DDL file per database (CREATE TABLE statements), each with its dialect and the schema of its unqualified tables. MongoDB: a JSON file of sample documents by collection, the database name as schema.")),
       el("label", {}, "Real query files"), el("div", {}, queries, el("div", { class: "actions" }, el("button", { class: "btn", onclick: addQuery }, "Add a pattern")),
