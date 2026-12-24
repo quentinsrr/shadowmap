@@ -78,7 +78,7 @@ class Registry:
         config, workspace = config.expanduser().resolve(), workspace.expanduser().resolve()
         if not config.is_file():
             raise ConfigError(f"{config} does not exist")
-        if workspace == config.parent or config.is_relative_to(workspace):
+        if config.is_relative_to(workspace):
             raise ConfigError("the workspace must not contain the mapping file")
         if workspace.is_file():
             raise ConfigError(f"{workspace} is a file, not a folder")
@@ -90,6 +90,11 @@ class Registry:
             other = Path(p.workspace)
             if workspace == other or workspace.is_relative_to(other) or other.is_relative_to(workspace):
                 raise ConfigError(f"the workspace overlaps the workspace of project {p.name!r}")
+            # the agent sees the whole workspace, and regenerating it deletes it: no private file inside
+            if Path(p.config).parent.is_relative_to(workspace):
+                raise ConfigError(f"the workspace contains the private folder of project {p.name!r}")
+            if config.parent.is_relative_to(other):
+                raise ConfigError(f"the mapping file is inside the workspace of project {p.name!r}")
         return Project(name, str(config), str(workspace))
 
     def add(self, name: str, config: Path, workspace: Path) -> Project:

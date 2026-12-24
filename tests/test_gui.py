@@ -379,3 +379,27 @@ def test_projects_choose_and_change_paths(served, tmp_path):
     bad = {"name": "hr", "workspace": str(tmp_path / "private" / "rh")}
     assert call("/api/projects/update", bad, name="")[0] == 400
     assert call("/api/projects/update", {"name": "nope"}, name="")[0] == 400
+
+
+def test_private_files_never_inside_another_workspace(served, tmp_path):
+    call, _, _ = served
+    tmp_path = tmp_path / "own"
+    ddl = [{"ddl": str(FIXTURES / "pg_dump.sql"), "dialect": "postgres"}]
+    base = {"databases": ddl}
+    a = {**base, "name": "a", "directory": str(tmp_path / "a"), "workspace": str(tmp_path / "ws")}
+    status, out = call("/api/projects/create", a, name="")
+    assert status == 200, out
+    # b's private folder inside a's workspace: a's agent would read it, regenerating a would delete it
+    b = {**base, "name": "b", "directory": str(tmp_path / "ws" / "b"), "workspace": str(tmp_path / "wsb")}
+    status, out = call("/api/projects/create", b, name="")
+    assert status == 400 and "inside the workspace" in out["error"], out
+    assert not (tmp_path / "ws" / "b" / "shadowmap.yaml").exists()
+    # c's workspace holding a's private folder
+    c = {**base, "name": "c", "directory": str(tmp_path / "c"), "workspace": str(tmp_path / "a")}
+    status, out = call("/api/projects/create", c, name="")
+    assert status == 400 and "contains the private folder" in out["error"], out
+    a_moved = {"name": "a", "workspace": str(tmp_path / "c2")}
+    assert call("/api/projects/update", a_moved, name="")[0] == 200
+    up = {"name": "a", "workspace": str(tmp_path / "a" / "..")}
+    status, out = call("/api/projects/update", up, name="")
+    assert status == 400, out
