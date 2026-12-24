@@ -149,84 +149,108 @@ def _value(c: Column, rng: random.Random, row: int) -> Any:
 def _rows(
     config: ShadowConfig, key: TableKey, parents: dict[tuple[str, ...], list[Any]]
 ) -> list[tuple[Any, ...]]:
-    schema, table = config.tables[key]
-    where = f"{schema.fake}.{table.fake}"
-    # One generator per column: adding a column does not change the others.
-    rngs = {c.fake: random.Random(f"{config.seed}:{where}.{c.fake}") for c in table.columns}
-    # Names, not Column objects: pydantic equality compares every field and dominated big tables.
-    single = {c.fake for c in table.columns if table.is_unique(c)}
-    composite = table.key if len(table.key) > 1 else []
-    used: dict[str, set[Any]] = {name: set() for name in single}
-    used_keys: set[tuple[Any, ...]] = set()
-    pools: dict[str, list[Any]] = {}
-    own: dict[str, str] = {}
-    for c in table.columns:
-        if not c.references:
-            continue
+    return _TableRows(config, key, parents).rows()
+
+
+class _TableRows:
+    """Mock rows of one table: unique columns, composite keys, foreign keys and self references hold."""
+
+    def __init__(
+        self, config: ShadowConfig, key: TableKey, parents: dict[tuple[str, ...], list[Any]]
+    ) -> None:
+        schema, self.table = config.tables[key]
+        table = self.table
+        self.where = f"{schema.fake}.{table.fake}"
+        # One generator per column: adding a column does not change the others.
+        self.rngs = {c.fake: random.Random(f"{config.seed}:{self.where}.{c.fake}") for c in table.columns}
+        # Names, not Column objects: pydantic equality compares every field and dominated big tables.
+        self.single = {c.fake for c in table.columns if table.is_unique(c)}
+        self.composite = table.key if len(table.key) > 1 else []
+        self.used: dict[str, set[Any]] = {name: set() for name in self.single}
+        self.used_keys: set[tuple[Any, ...]] = set()
+        self.pools: dict[str, list[Any]] = {}
+        self.own: dict[str, str] = {}
+        for c in table.columns:
+            if c.references:
+                self._link(config, key, c, parents)
+        # Values already drawn for the parent column of each self reference, kept as rows are built.
+        self.earlier: dict[str, list[Any]] = {parent: [] for parent in self.own.values()}
+
+    def _link(
+        self, config: ShadowConfig, key: TableKey, c: Column, parents: dict[tuple[str, ...], list[Any]]
+    ) -> None:
+        """The pool of parent values of a foreign key, or the parent column of a self reference."""
+        assert c.references is not None
         ref, parent = config.lookup(c.references)
         if ref[:2] == key:
-            own[c.fake] = parent.fake
-            continue
+            self.own[c.fake] = parent.fake
+            return
         pool = [v for v in parents[ref] if v is not None]
-        if not pool and table.rows and not c.nullable:
+        if not pool and self.table.rows and not c.nullable:
             raise SynthesisError(
-                f"{where}.{c.fake}: the parent table is empty but the column is not nullable"
+                f"{self.where}.{c.fake}: the parent table is empty but the column is not nullable"
             )
-        if c.fake in single:
-            pool = rngs[c.fake].sample(pool, len(pool))
-            if len(pool) < table.rows and not c.nullable:
+        if c.fake in self.single:
+            pool = self.rngs[c.fake].sample(pool, len(pool))
+            if len(pool) < self.table.rows and not c.nullable:
                 raise SynthesisError(
-                    f"{where}.{c.fake}: unique foreign key needs at least {table.rows} parent rows"
+                    f"{self.where}.{c.fake}: unique foreign key needs at least {self.table.rows} parent rows"
                 )
-        pools[c.fake] = pool
+        self.pools[c.fake] = pool
 
-    # Values already drawn for the parent column of each self reference, kept as rows are built.
-    earlier: dict[str, list[Any]] = {parent: [] for parent in own.values()}
-
-    def draw(c: Column, row: int) -> Any:
-        rng = rngs[c.fake]
+    def draw(self, c: Column, row: int) -> Any:
+        rng = self.rngs[c.fake]
         if c.nullable and rng.random() < c.null_rate:
             return None
-        if c.fake in own:
+        if c.fake in self.own:
             # Earlier rows only: hierarchies stay acyclic and rows can be inserted in order.
-            candidates = earlier[own[c.fake]]
+            candidates = self.earlier[self.own[c.fake]]
             return rng.choice(candidates) if candidates else None
-        if c.fake in pools:
-            pool = pools[c.fake]
-            if c.fake in single:
+        if c.fake in self.pools:
+            pool = self.pools[c.fake]
+            if c.fake in self.single:
                 return pool[row] if row < len(pool) else None
             return pool[int(len(pool) * rng.random() ** (1 + c.synth.skew))] if pool else None
         return _value(c, rng, row)
 
-    rows: list[dict[str, Any]] = []
-    for i in range(table.rows):
-        record: dict[str, Any] = {}
-        for c in table.columns:
-            for _ in range(MAX_TRIES):
-                value = draw(c, i)
-                if c.fake not in single or value is None or value not in used[c.fake]:
-                    break
-            else:
-                raise SynthesisError(f"{where}.{c.fake}: not enough distinct values for {table.rows} rows")
-            if c.fake in single and value is not None:
-                used[c.fake].add(value)
-            record[c.fake] = value
-        if composite:
-            for _ in range(MAX_TRIES):
-                identity = tuple(record[c.fake] for c in composite)
-                if identity not in used_keys:
-                    break
-                for c in composite:
-                    if c.fake not in single:
-                        record[c.fake] = draw(c, i)
-            else:
-                raise SynthesisError(f"{where}: not enough distinct primary keys for {table.rows} rows")
-            used_keys.add(identity)
-        for parent, values in earlier.items():
-            if record[parent] is not None:
-                values.append(record[parent])
-        rows.append(record)
-    return [tuple(r.values()) for r in rows]
+    def _unique_value(self, c: Column, row: int) -> Any:
+        """A value, drawn again while a unique column already holds it."""
+        for _ in range(MAX_TRIES):
+            value = self.draw(c, row)
+            if c.fake not in self.single or value is None or value not in self.used[c.fake]:
+                break
+        else:
+            raise SynthesisError(
+                f"{self.where}.{c.fake}: not enough distinct values for {self.table.rows} rows"
+            )
+        if c.fake in self.single and value is not None:
+            self.used[c.fake].add(value)
+        return value
+
+    def _unique_key(self, record: dict[str, Any], row: int) -> None:
+        """Draw the non-unique parts of a composite key again until the key is new."""
+        for _ in range(MAX_TRIES):
+            identity = tuple(record[c.fake] for c in self.composite)
+            if identity not in self.used_keys:
+                break
+            for c in self.composite:
+                if c.fake not in self.single:
+                    record[c.fake] = self.draw(c, row)
+        else:
+            raise SynthesisError(f"{self.where}: not enough distinct primary keys for {self.table.rows} rows")
+        self.used_keys.add(identity)
+
+    def rows(self) -> list[tuple[Any, ...]]:
+        out: list[tuple[Any, ...]] = []
+        for i in range(self.table.rows):
+            record = {c.fake: self._unique_value(c, i) for c in self.table.columns}
+            if self.composite:
+                self._unique_key(record, i)
+            for parent, values in self.earlier.items():
+                if record[parent] is not None:
+                    values.append(record[parent])
+            out.append(tuple(record.values()))
+        return out
 
 
 def populate(con: duckdb.DuckDBPyConnection, config: ShadowConfig) -> dict[str, int]:
