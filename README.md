@@ -341,7 +341,7 @@ src/shadowmap/
   project.py  projects.py  mapping_file.py    real-side operations, project registry, in-place mapping edits
   gui.py, gui.html                           local web page: server and single-file interface
   synth_db.py  env_guard.py  workspace.py    what the agent receives
-  sandbox.py  proxy.py  mcp_server.py  cli.py   how it is used
+  sandbox.py  proxy.py  mcp_server.py  cli/   how it is used (cli/: one module per command group)
 ```
 
 ```bash

@@ -16,7 +16,7 @@ Modules import only from the layers below them; there is no import cycle.
 | Guards | `env_guard` | `LeakGuard`: no real name, real value or secret leaves for the agent |
 | Workspace | `synth_db`, `workspace`, `review`, `replay`, `ddl_import`, `mongo_import`, `dbt_import` | Mock data, workspace generation, review of the agent's changes, importers |
 | Facade | `project.Context`, `projects` | One object per mapping: config, pseudonyms, rewriter, guard, paths. The registry of projects |
-| Entry points | `cli`, `gui`, `mcp_server`, `proxy`, `sandbox`, `doctor` | Command line, local web page, MCP tools for the agent, agent sandbox |
+| Entry points | `cli` (package: `base`, `translate`, `manage`, `agent`), `gui`, `mcp_server`, `proxy`, `sandbox`, `doctor` | Command line, local web page, MCP tools for the agent, agent sandbox |
 
 Entry points go through `Context.load()` rather than assembling the pieces themselves. The MCP server receives
 its objects from the command that starts it (dependency injection), so it never reads the real side.
