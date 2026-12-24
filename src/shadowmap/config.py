@@ -10,13 +10,12 @@ from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-import duckdb
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from .dialects import sqlglot_name
+from .dialects import duckdb_rows, sqlglot_name
 from .errors import ConfigError
 
 SAFE_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -54,10 +53,8 @@ def known_dialect(name: str) -> str:
 
 @lru_cache(maxsize=1)
 def reserved_words() -> frozenset[str]:
-    rows = duckdb.connect().sql(
-        "SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'"
-    )
-    return frozenset(r[0].lower() for r in rows.fetchall())
+    rows = duckdb_rows("SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'")
+    return frozenset(r[0].lower() for r in rows)
 
 
 class Strict(BaseModel):

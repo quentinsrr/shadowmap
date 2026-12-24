@@ -137,11 +137,20 @@ def sqlglot_name(dialect: str) -> str:
     return ALIASES.get(dialect.lower(), dialect)
 
 
+def duckdb_rows(sql: str) -> list[tuple]:
+    """Rows of a catalog query, on a private connection closed at once.
+
+    DuckDB's default connection is shared by every thread and refuses concurrent calls (the GUI is threaded).
+    """
+    with duckdb.connect() as con:
+        return con.sql(sql).fetchall()
+
+
 @lru_cache(maxsize=8)
 def builtins(dialect: str) -> frozenset[str]:
     """Upper-case builtin function names; empty when the dialect has no list."""
     if dialect == "duckdb":
-        rows = duckdb.connect().sql("SELECT DISTINCT function_name FROM duckdb_functions()").fetchall()
+        rows = duckdb_rows("SELECT DISTINCT function_name FROM duckdb_functions()")
         return SYNTAX | {r[0].upper() for r in rows}
     try:
         text = resources.files("shadowmap.functions").joinpath(f"{dialect.lower()}.txt").read_text()

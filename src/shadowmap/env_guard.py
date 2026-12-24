@@ -16,6 +16,7 @@ from urllib.parse import quote
 import duckdb
 
 from .config import ShadowConfig
+from .dialects import duckdb_rows
 from .errors import ConfigError, LeakError
 
 MIN_VALUE_LENGTH = 4
@@ -100,13 +101,9 @@ def real_env_values(
 @lru_cache(maxsize=1)
 def _sql_words() -> frozenset[str]:
     """Words legitimately present in any SQL text (keywords, types, builtin functions)."""
-    rows = (
-        duckdb.connect()
-        .sql(
-            "SELECT keyword_name FROM duckdb_keywords() UNION SELECT type_name FROM duckdb_types() "
-            "UNION SELECT function_name FROM duckdb_functions()"
-        )
-        .fetchall()
+    rows = duckdb_rows(
+        "SELECT keyword_name FROM duckdb_keywords() UNION SELECT type_name FROM duckdb_types() "
+        "UNION SELECT function_name FROM duckdb_functions()"
     )
     return frozenset(str(r[0]).lower() for r in rows)
 
