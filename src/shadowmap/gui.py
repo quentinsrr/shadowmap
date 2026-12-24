@@ -16,6 +16,7 @@ import secrets
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -256,11 +257,6 @@ class ProjectView:
         return {"tables": tables, "notes": notes}
 
 
-def _port(server: Any) -> int:
-    """Port of the TCP server (`server_address` is typed for every socket family)."""
-    return int(server.server_address[1])
-
-
 def _folder(value: Any) -> Path | None:
     text = str(value or "").strip()
     return Path(text).expanduser() if text else None
@@ -331,7 +327,7 @@ class Gui:
         return {"stopping": True}
 
     def server(self, port: int = 0) -> ThreadingHTTPServer:
-        server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self))
+        server = GuiServer(port, self)
         server.daemon_threads = True
         self.stop = server.shutdown
         return server
@@ -340,159 +336,281 @@ class Gui:
 PAGE = resources.files("shadowmap").joinpath("gui.html")
 
 
-def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
-    def get_routes(
-        project: Callable[[], ProjectView], query: dict[str, list[str]]
-    ) -> dict[str, Callable[[], Any]]:
-        arg = lambda key: (query.get(key) or [""])[0]  # noqa: E731
-        return {
-            "/api/projects": gui.projects,
-            "/api/fs": lambda: browse(arg("path"), arg("show") or "all"),
-            "/api/status": lambda: project().status(),
-            "/api/review": lambda: project().review(),
-            "/api/mapping": lambda: project().mapping.rows(),
-            "/api/mapping/csv": lambda: {"csv": project().mapping.export_csv()},
-            "/api/settings": lambda: project().mapping.settings(),
-            "/api/doctor": lambda: [c.to_dict() for c in doctor_checks()],
-        }
+@dataclass
+class Call:
+    """One API request: the page's server state, the selected project, and the request arguments."""
 
-    def post_routes(project: Callable[[], ProjectView], data: dict[str, Any]) -> dict[str, Callable[[], Any]]:
-        version = str(data.get("version", ""))
-        return {
-            "/api/projects/add": lambda: gui.add(data),
-            "/api/projects/create": lambda: gui.create(data),
-            "/api/projects/update": lambda: gui.update(data),
-            "/api/projects/remove": lambda: gui.remove(str(data.get("name", ""))),
-            "/api/shutdown": gui.shutdown,
-            "/api/apply": lambda: {"written": project().apply([str(n) for n in data.get("names", [])])},
-            "/api/generate": lambda: project().generate(data.get("table"), int(data.get("depth", 1))),
-            "/api/coverage": lambda: project().coverage(),
-            "/api/mapping": lambda: project().rename(list(data.get("changes", [])), version),
-            "/api/mapping/csv": lambda: project().import_csv(str(data.get("csv", "")), version),
-            "/api/settings": lambda: project().save_settings(dict(data.get("values", {})), version),
-            "/api/databases/import": lambda: project().import_ddl(data),
-            "/api/agent/start": lambda: project().start_agent(),
-        }
+    gui: Gui
+    project_name: str
+    query: dict[str, list[str]] = field(default_factory=dict)
+    data: dict[str, Any] = field(default_factory=dict)
 
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "shadowmap"
-        sys_version = ""
+    def project(self) -> ProjectView:
+        return self.gui.project(self.project_name)
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - quiet: URLs hold the token
-            pass
+    def arg(self, key: str) -> str:
+        return (self.query.get(key) or [""])[0]
 
-        def _send(self, status: int, body: bytes, kind: str, nonce: str = "") -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+    @property
+    def version(self) -> str:
+        return str(self.data.get("version", ""))
+
+
+Route = Callable[[Call], Any]
+GET: dict[str, Route] = {}
+POST: dict[str, Route] = {}
+
+
+def get(path: str) -> Callable[[Route], Route]:
+    def register(route: Route) -> Route:
+        GET[path] = route
+        return route
+
+    return register
+
+
+def post(path: str) -> Callable[[Route], Route]:
+    def register(route: Route) -> Route:
+        POST[path] = route
+        return route
+
+    return register
+
+
+# ---- GET routes ---------------------------------------------------------------------------------
+
+
+@get("/api/projects")
+def _projects(c: Call) -> Any:
+    return c.gui.projects()
+
+
+@get("/api/fs")
+def _fs(c: Call) -> Any:
+    return browse(c.arg("path"), c.arg("show") or "all")
+
+
+@get("/api/status")
+def _status(c: Call) -> Any:
+    return c.project().status()
+
+
+@get("/api/review")
+def _review(c: Call) -> Any:
+    return c.project().review()
+
+
+@get("/api/mapping")
+def _mapping(c: Call) -> Any:
+    return c.project().mapping.rows()
+
+
+@get("/api/mapping/csv")
+def _mapping_csv(c: Call) -> Any:
+    return {"csv": c.project().mapping.export_csv()}
+
+
+@get("/api/settings")
+def _settings(c: Call) -> Any:
+    return c.project().mapping.settings()
+
+
+@get("/api/doctor")
+def _doctor(c: Call) -> Any:
+    return [check.to_dict() for check in doctor_checks()]
+
+
+# ---- POST routes --------------------------------------------------------------------------------
+
+
+@post("/api/projects/add")
+def _add(c: Call) -> Any:
+    return c.gui.add(c.data)
+
+
+@post("/api/projects/create")
+def _create(c: Call) -> Any:
+    return c.gui.create(c.data)
+
+
+@post("/api/projects/update")
+def _update(c: Call) -> Any:
+    return c.gui.update(c.data)
+
+
+@post("/api/projects/remove")
+def _remove(c: Call) -> Any:
+    return c.gui.remove(str(c.data.get("name", "")))
+
+
+@post("/api/shutdown")
+def _shutdown(c: Call) -> Any:
+    return c.gui.shutdown()
+
+
+@post("/api/apply")
+def _apply(c: Call) -> Any:
+    return {"written": c.project().apply([str(n) for n in c.data.get("names", [])])}
+
+
+@post("/api/generate")
+def _generate(c: Call) -> Any:
+    return c.project().generate(c.data.get("table"), int(c.data.get("depth", 1)))
+
+
+@post("/api/coverage")
+def _coverage(c: Call) -> Any:
+    return c.project().coverage()
+
+
+@post("/api/mapping")
+def _rename(c: Call) -> Any:
+    return c.project().rename(list(c.data.get("changes", [])), c.version)
+
+
+@post("/api/mapping/csv")
+def _import_csv(c: Call) -> Any:
+    return c.project().import_csv(str(c.data.get("csv", "")), c.version)
+
+
+@post("/api/settings")
+def _save_settings(c: Call) -> Any:
+    return c.project().save_settings(dict(c.data.get("values", {})), c.version)
+
+
+@post("/api/databases/import")
+def _import_ddl(c: Call) -> Any:
+    return c.project().import_ddl(c.data)
+
+
+@post("/api/agent/start")
+def _start_agent(c: Call) -> Any:
+    return c.project().start_agent()
+
+
+class GuiServer(ThreadingHTTPServer):
+    """The local HTTP server; its handler reaches the page's state through `gui`."""
+
+    def __init__(self, port: int, gui: Gui) -> None:
+        self.gui = gui
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Token, Host and content checks, then dispatch to the declared routes."""
+
+    server: GuiServer  # pyright: ignore[reportIncompatibleVariableOverride]
+    server_version = "shadowmap"
+    sys_version = ""
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - quiet: URLs hold the token
+        pass
+
+    def _send(self, status: int, body: bytes, kind: str, nonce: str = "") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+            "connect-src 'self'; img-src data:; frame-ancestors 'none'; form-action 'none'; "
+            "base-uri 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, data: Any) -> None:
+        self._send(status, json.dumps(data).encode(), "application/json")
+
+    def _cookie(self) -> str:
+        return f"shadowmap-{self.server.server_port}"
+
+    def _allowed(self, page: bool = False) -> bool:
+        """The API needs the token in a header: a cross-site request cannot set one.
+
+        The page also accepts it in the URL (first visit) or in the cookie set then (reloads).
+        """
+        port = self.server.server_port
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self._json(HTTPStatus.FORBIDDEN, {"error": "unexpected Host header"})
+            return False
+        given = [self.headers.get(TOKEN_HEADER) or ""]
+        if page:
+            given.append((parse_qs(urlsplit(self.path).query).get("t") or [""])[0])
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie") or "")
+            except CookieError:
+                pass
+            if self._cookie() in cookies:
+                given.append(cookies[self._cookie()].value)
+        if not any(secrets.compare_digest(g.encode(), self.server.gui.token.encode()) for g in given):
+            self._json(HTTPStatus.FORBIDDEN, {"error": "missing or wrong token"})
+            return False
+        return True
+
+    def _call(self, query: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None) -> Call:
+        name = unquote(self.headers.get(PROJECT_HEADER) or "")
+        return Call(self.server.gui, name, query or {}, data or {})
+
+    def _run(self, route: Route | None, call: Call) -> None:
+        if route is None:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            return
+        try:
+            self._json(HTTPStatus.OK, route(call))
+        except Conflict as e:
+            self._json(HTTPStatus.CONFLICT, {"error": str(e)})
+        except NotGeneratedError as e:
+            self._json(HTTPStatus.PRECONDITION_FAILED, {"error": str(e), "not_generated": True})
+        except (ShadowmapError, OSError, ValueError, TypeError) as e:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": describe(e)})
+
+    def do_GET(self) -> None:  # noqa: N802
+        url = urlsplit(self.path)
+        route = url.path
+        if not self._allowed(page=route == "/"):
+            return
+        if route == "/" and url.query:
+            # First visit: keep the token in a cookie and out of the address bar and history.
+            self.send_response(HTTPStatus.SEE_OTHER)
             self.send_header(
-                "Content-Security-Policy",
-                f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-                "connect-src 'self'; img-src data:; frame-ancestors 'none'; form-action 'none'; "
-                "base-uri 'none'",
+                "Set-Cookie", f"{self._cookie()}={self.server.gui.token}; HttpOnly; SameSite=Strict; Path=/"
             )
+            self.send_header("Location", "/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
             self.end_headers()
-            self.wfile.write(body)
+        elif route == "/":
+            nonce = secrets.token_urlsafe(16)
+            page = PAGE.read_text(encoding="utf-8")
+            page = page.replace("{nonce}", nonce).replace("{token}", json.dumps(self.server.gui.token))
+            self._send(HTTPStatus.OK, page.encode(), "text/html; charset=utf-8", nonce)
+        else:
+            self._run(GET.get(route), self._call(query=parse_qs(url.query)))
 
-        def _json(self, status: int, data: Any) -> None:
-            self._send(status, json.dumps(data).encode(), "application/json")
-
-        def _cookie(self) -> str:
-            return f"shadowmap-{_port(self.server)}"
-
-        def _allowed(self, page: bool = False) -> bool:
-            """The API needs the token in a header: a cross-site request cannot set one.
-
-            The page also accepts it in the URL (first visit) or in the cookie set then (reloads).
-            """
-            port = _port(self.server)
-            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
-                self._json(HTTPStatus.FORBIDDEN, {"error": "unexpected Host header"})
-                return False
-            given = [self.headers.get(TOKEN_HEADER) or ""]
-            if page:
-                given.append((parse_qs(urlsplit(self.path).query).get("t") or [""])[0])
-                cookies = SimpleCookie()
-                try:
-                    cookies.load(self.headers.get("Cookie") or "")
-                except CookieError:
-                    pass
-                if self._cookie() in cookies:
-                    given.append(cookies[self._cookie()].value)
-            if not any(secrets.compare_digest(g.encode(), gui.token.encode()) for g in given):
-                self._json(HTTPStatus.FORBIDDEN, {"error": "missing or wrong token"})
-                return False
-            return True
-
-        def _project(self) -> ProjectView:
-            return gui.project(unquote(self.headers.get(PROJECT_HEADER) or ""))
-
-        def _run(self, action: Callable[[], Any]) -> None:
-            try:
-                self._json(HTTPStatus.OK, action())
-            except Conflict as e:
-                self._json(HTTPStatus.CONFLICT, {"error": str(e)})
-            except NotGeneratedError as e:
-                self._json(HTTPStatus.PRECONDITION_FAILED, {"error": str(e), "not_generated": True})
-            except (ShadowmapError, OSError, ValueError, TypeError) as e:
-                self._json(HTTPStatus.BAD_REQUEST, {"error": describe(e)})
-
-        def do_GET(self) -> None:  # noqa: N802
-            url = urlsplit(self.path)
-            route = url.path
-            if not self._allowed(page=route == "/"):
-                return
-            if route == "/" and url.query:
-                # First visit: keep the token in a cookie and out of the address bar and history.
-                self.send_response(HTTPStatus.SEE_OTHER)
-                self.send_header(
-                    "Set-Cookie", f"{self._cookie()}={gui.token}; HttpOnly; SameSite=Strict; Path=/"
-                )
-                self.send_header("Location", "/")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-            elif route == "/":
-                nonce = secrets.token_urlsafe(16)
-                page = PAGE.read_text(encoding="utf-8")
-                page = page.replace("{nonce}", nonce).replace("{token}", json.dumps(gui.token))
-                self._send(HTTPStatus.OK, page.encode(), "text/html; charset=utf-8", nonce)
-            else:
-                routes = get_routes(self._project, parse_qs(url.query))
-                if route in routes:
-                    self._run(routes[route])
-                else:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-
-        def do_POST(self) -> None:  # noqa: N802
-            if not self._allowed():
-                return
-            if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
-                self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "JSON only"})
-                return
-            try:
-                size = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                size = -1
-            if size < 0 or size > MAX_BODY:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid request size"})
-                return
-            try:
-                data = json.loads(self.rfile.read(size) or b"{}")
-                if not isinstance(data, dict):
-                    raise ValueError
-            except ValueError:
-                self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
-                return
-            routes = post_routes(self._project, data)
-            route = urlsplit(self.path).path
-            if route in routes:
-                self._run(routes[route])
-            else:
-                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-
-    return Handler
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._allowed():
+            return
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+            self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "JSON only"})
+            return
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = -1
+        if size < 0 or size > MAX_BODY:
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid request size"})
+            return
+        try:
+            data = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
+            return
+        self._run(POST.get(urlsplit(self.path).path), self._call(data=data))
