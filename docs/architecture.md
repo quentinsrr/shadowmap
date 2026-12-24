@@ -12,7 +12,7 @@ Modules import only from the layers below them; there is no import cycle.
 |---|---|---|
 | Base | `errors`, `dialects` | Error types; SQL dialect quirks (Oracle, builtin function lists) |
 | Model | `config`, `pseudonyms`, `mapping_file` | The validated mapping (pydantic, `extra="forbid"`); fake names given on the fly; edits that keep YAML comments |
-| Translation | `resolver`, `rewriter`, `mongo`, `mongo_eval`, `dbt`, `dbt_yaml`, `lineage`, `contracts` | Name resolution on the sqlglot tree, and the translators built on it |
+| Translation | `resolver`, `rewriter`, `mongo_expr`, `mongo`, `mongo_eval`, `dbt`, `dbt_yaml`, `lineage`, `contracts` | Name resolution on the sqlglot tree, and the translators built on it |
 | Guards | `env_guard` | `LeakGuard`: no real name, real value or secret leaves for the agent |
 | Workspace | `synth_db`, `workspace`, `review`, `replay`, `ddl_import`, `mongo_import`, `dbt_import` | Mock data, workspace generation, review of the agent's changes, importers |
 | Facade | `project.Context`, `projects` | One object per mapping: config, pseudonyms, rewriter, guard, paths. The registry of projects |
@@ -27,6 +27,9 @@ its objects from the command that starts it (dependency injection), so it never 
 `Rewriter.using(dialect)` returns the translator for another language, built once and cached: a `Rewriter` for
 another SQL dialect, `MongoRewriter` for MongoDB queries (`.json`), `DbtYamlRewriter` for dbt property files.
 All of them share the mapping and the pseudonym store, so a name has one pseudonym everywhere.
+
+MongoDB translation is split in two: `mongo_expr._Core` walks names, paths, values and expressions; `mongo._Walk`
+extends it with the pipeline stages.
 
 `mongo` and `dbt_yaml` are imported inside `using()`, on first use. This keeps the start of every command fast
 when a project has no MongoDB or dbt file. It does not break an import cycle: moving the imports to the top of
