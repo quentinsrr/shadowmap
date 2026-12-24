@@ -113,6 +113,7 @@ class _Walk:
                     raise UnsupportedSQLError("relationships takes to and field (and severity)")
                 to = self.ref(args["to"])
                 match = re.search(r"\(\s*['\"]([^'\"]+)", args["to"])
+                assert match  # self.ref() checked the same pattern
                 _, parent = self.model(match.group(1))
                 field, _ = self.column_name(parent, args["field"])
                 out.append({kind: {**args, "to": to, "field": field}})

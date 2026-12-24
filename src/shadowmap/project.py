@@ -66,6 +66,7 @@ class Context:
         return ctx
 
     def guard(self) -> LeakGuard:
+        """The full guard for output sent to the agent: real names, real environment values, secrets."""
         return LeakGuard(self.config, real_env_values(self.config, self.base))
 
     def query_files(self) -> dict[str, tuple[Path, str]]:

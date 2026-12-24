@@ -167,7 +167,9 @@ class _Matcher:
             # Rare: case folding changes lengths, or terms start with punctuation. Keep exact semantics.
             if self._fallback is None:
                 self._fallback = _compile(self.terms)
-            return len(self._fallback.findall(text))
+            fallback = self._fallback
+            assert fallback is not None
+            return len(fallback.findall(text))
         n, end, size = 0, 0, len(low)
         for m in _RUN.finditer(low):
             start = m.start()
@@ -182,6 +184,12 @@ class _Matcher:
 
 
 class LeakGuard:
+    """Finds real names, real values and secrets in text meant for the agent.
+
+    Translators build it from the mapping alone (real names); entry points add the real environment values
+    (`real_env_values`), which only they know.
+    """
+
     def __init__(self, config: ShadowConfig, real_values: Mapping[str, str] | None = None) -> None:
         self.real_values = {k: v for k, v in (real_values or {}).items() if len(v) >= MIN_VALUE_LENGTH}
         #: Variables whose real value is too short to be searched without flooding false positives.

@@ -62,9 +62,10 @@ def _set(doc: dict, path: str, value: Any) -> None:
 def _unset(doc: dict, path: str) -> None:
     *parents, leaf = path.split(".")
     for p in parents:
-        doc = doc.get(p)
-        if not isinstance(doc, dict):
+        child = doc.get(p)
+        if not isinstance(child, dict):
             return
+        doc = child
     doc.pop(leaf, None)
 
 

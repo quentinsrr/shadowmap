@@ -330,6 +330,8 @@ rewriter still translates such names.
 
 ## Development
 
+Layers, translators, guards and error rules: [docs/architecture.md](docs/architecture.md).
+
 ```
 src/shadowmap/
   config.py  ddl_import.py  dialects.py      mapping, drafting, dialect support (functions/*.txt)
@@ -343,7 +345,7 @@ src/shadowmap/
 ```
 
 ```bash
-ruff check . && ruff format --check . && pytest
+ruff check . && ruff format --check . && pyright && pytest
 SHADOWMAP_FUZZ=5000 pytest tests/test_fuzz.py   # random queries compared on two twin databases
 SHADOWMAP_REAL=1 pytest tests/test_real_engines.py   # same check on PostgreSQL 17, Oracle 23ai and MongoDB 7 in throwaway Docker containers
                                                     # (also run weekly on GitHub: workflow real-engines)

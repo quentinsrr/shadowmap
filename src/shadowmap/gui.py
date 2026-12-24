@@ -256,6 +256,11 @@ class ProjectView:
         return {"tables": tables, "notes": notes}
 
 
+def _port(server: Any) -> int:
+    """Port of the TCP server (`server_address` is typed for every socket family)."""
+    return int(server.server_address[1])
+
+
 def _folder(value: Any) -> Path | None:
     text = str(value or "").strip()
     return Path(text).expanduser() if text else None
@@ -397,14 +402,14 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
             self._send(status, json.dumps(data).encode(), "application/json")
 
         def _cookie(self) -> str:
-            return f"shadowmap-{self.server.server_address[1]}"
+            return f"shadowmap-{_port(self.server)}"
 
         def _allowed(self, page: bool = False) -> bool:
             """The API needs the token in a header: a cross-site request cannot set one.
 
             The page also accepts it in the URL (first visit) or in the cookie set then (reloads).
             """
-            port = self.server.server_address[1]
+            port = _port(self.server)
             if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 self._json(HTTPStatus.FORBIDDEN, {"error": "unexpected Host header"})
                 return False

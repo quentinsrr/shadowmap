@@ -177,7 +177,7 @@ class Models:
         return self.cache[real]
 
 
-def _with(tree: exp.Expression) -> exp.With | None:
+def _with(tree: exp.Expr) -> exp.With | None:
     return tree.args.get("with_")
 
 
@@ -198,7 +198,7 @@ def stubbed(
     models: Models,
     incremental: bool = False,
     this: list[str] | None = None,
-) -> exp.Expression:
+) -> exp.Expr:
     """The SQL of a template, refs (and `this`) as CTE stubs and sources as tables, on one side."""
     sql = template.variant(incremental)
     for i, (source, table) in enumerate(template.sources):
@@ -244,7 +244,7 @@ def _unstub(
     side: Side,
     stubs: list[tuple[str, list[str]]],
     sources: list[tuple[str, str]],
-) -> exp.Expression:
+) -> exp.Expr:
     """Remove the stubs (the first CTEs) and put placeholders where they and the sources are used.
 
     `stubs` gives each stub's placeholder and the names it must expose: a stub alias may have been given a
@@ -254,6 +254,7 @@ def _unstub(
     names: dict[str, str] = {}
     if stubs:
         existing = _with(tree)
+        assert existing is not None  # stubbed() always adds the stubs' WITH
         found, rest = existing.expressions[: len(stubs)], existing.expressions[len(stubs) :]
         renames: dict[str, str] = {}
         for stub, (placeholder, wanted_names) in zip(found, stubs, strict=True):
@@ -346,8 +347,8 @@ def _config(configs: list[dict[str, Any]], outputs: dict[str, str] | None) -> st
 def _assemble(
     rewriter: Rewriter,
     side: Side,
-    base: exp.Expression,
-    incremental: exp.Expression | None,
+    base: exp.Expr,
+    incremental: exp.Expr | None,
     refs: list[str],
     sources: list[tuple[str, str]],
 ) -> str:
@@ -406,6 +407,7 @@ def _translate(rewriter: Rewriter, text: str, side: Side) -> str:
     sources = _source_names(rewriter, template.sources, side == "real")
     stubs = [(REF.format(i), c) for i, c in enumerate(ref_columns)]
     tree = stubbed(rewriter, template, side, models)
+    assert isinstance(tree, exp.Query)
     before = [p.alias_or_name for p in tree.selects]
     base = _unstub(rewriter, step(tree), other, stubs, [m for m, _ in sources])
     incremental = None
@@ -415,6 +417,7 @@ def _translate(rewriter: Rewriter, text: str, side: Side) -> str:
         incremental = _unstub(
             rewriter, step(tree), other, [*stubs, (THIS, [o.dst for o in own])], [m for m, _ in sources]
         )
+    assert isinstance(base, exp.Query)
     outputs = dict(zip((b.lower() for b in before), (p.alias_or_name for p in base.selects), strict=False))
     return _config(template.configs, outputs) + _assemble(
         rewriter, other, base, incremental, refs, [w for _, w in sources]
@@ -460,7 +463,7 @@ def reverse(rewriter: Rewriter, text: str) -> str:
 def normalize(rewriter: Rewriter, text: str, side: Side = "real") -> str:
     template = parse(text)
 
-    def tree(incremental: bool) -> exp.Expression:
+    def tree(incremental: bool) -> exp.Expr:
         sql = template.variant(incremental)
         for i, (source, table) in enumerate(template.sources):
             sql = sql.replace(SRC.format(i), f"{source}.{table}")

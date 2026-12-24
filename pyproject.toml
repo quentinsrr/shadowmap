@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "pyright==1.1.414"]
 
 [project.scripts]
 shadowmap = "shadowmap.cli:app"
@@ -40,3 +40,10 @@ ignore = ["B008"]  # typer options are declared in defaults
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["E501"]
+
+[tool.pyright]
+include = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+# sqlglot does not re-export exp.Expression and friends in its stubs; the code uses them everywhere.
+reportPrivateImportUsage = false

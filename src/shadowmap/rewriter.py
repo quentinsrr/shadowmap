@@ -7,7 +7,7 @@ or that would come back different, raises instead of silently changing the query
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import sqlglot
 from sqlglot import exp
@@ -28,7 +28,7 @@ Side = Literal["real", "fake"]
 MOCK_DIALECT = "duckdb"
 
 
-def _comparable(tree: exp.Expression) -> exp.Expression:
+def _comparable(tree: exp.Expr) -> exp.Expr:
     """Identifiers are matched case-insensitively, so case and quoting are not differences."""
     tree = tree.copy()
     for ident in tree.find_all(exp.Identifier):
@@ -40,7 +40,11 @@ def _comparable(tree: exp.Expression) -> exp.Expression:
 
 
 class Rewriter:
-    """Public API: `forward` (real to fake) and `reverse` (fake to real)."""
+    """Public API: `forward` (real to fake) and `reverse` (fake to real).
+
+    Its own `LeakGuard` holds only the mapping: it catches real names left in a translation. Real values and
+    secrets are checked by the entry points (`Context.guard()`, the MCP server). See docs/architecture.md.
+    """
 
     suffix = ".sql"
 
@@ -48,7 +52,7 @@ class Rewriter:
         self.config = config
         self.store = store if store is not None else PseudonymStore()
         self._guard = LeakGuard(config)
-        self._siblings: dict[str, Rewriter] = {config.real_dialect: self}
+        self._siblings: dict[str, Any] = {config.real_dialect: self}
         #: Real dbt models by name (file stem), read on demand; set by the project.
         self.models: Callable[[], dict[str, str]] = dict
 
@@ -57,7 +61,10 @@ class Rewriter:
         return self.config.real_dialect
 
     def using(self, dialect: str | None) -> Rewriter | MongoRewriter:
-        """The same mapping and pseudonyms, for real SQL written in another dialect."""
+        """The same mapping and pseudonyms, for real SQL written in another dialect.
+
+        `mongo` and `dbt_yaml` are imported here, on first use, to keep start-up fast; there is no cycle.
+        """
         if not dialect:
             return self
         key = dialect.lower()
@@ -79,14 +86,15 @@ class Rewriter:
     def _dialect(self, side: Side) -> str:
         return sqlglot_name(self.config.real_dialect) if side == "real" else MOCK_DIALECT
 
-    def parse(self, sql: str, side: Side) -> list[exp.Expression]:
+    def parse(self, sql: str, side: Side) -> list[exp.Expr]:
         try:
             trees = [t for t in sqlglot.parse(sql, dialect=self._dialect(side)) if t is not None]
         except (SqlglotError, ValueError) as e:
             # sqlglot messages quote the query, which may come from the real side.
             detail = ""
-            if getattr(e, "errors", None):
-                first = e.errors[0]
+            errors = getattr(e, "errors", None)
+            if errors:
+                first = errors[0]
                 detail = f" at line {first.get('line')}, column {first.get('col')}"
             raise UnsupportedSQLError(f"cannot parse the SQL{detail} (templating is not supported)") from None
         trees = [t for t in trees if not isinstance(t, exp.Semicolon)]
@@ -96,7 +104,7 @@ class Rewriter:
             raise UnsupportedSQLError("no SQL statement found")
         return trees
 
-    def _render(self, tree: exp.Expression, side: Side, comments: bool = False) -> str:
+    def _render(self, tree: exp.Expr, side: Side, comments: bool = False) -> str:
         dialect = self._dialect(side)
         try:
             return tree.sql(dialect, pretty=True, comments=comments, unsupported_level=ErrorLevel.RAISE)
@@ -123,13 +131,13 @@ class Rewriter:
         return [Resolver(self.config, direction, self._scratch()).run(t) for t in self.parse(sql, side)]
 
     def _step(
-        self, tree: exp.Expression, direction: Direction, store: PseudonymStore, comments: bool = False
+        self, tree: exp.Expr, direction: Direction, store: PseudonymStore, comments: bool = False
     ) -> tuple[str, bool]:
         resolver = Resolver(self.config, direction, store)
         resolver.run(tree)
         return self._render(tree, "fake" if direction == "forward" else "real", comments), resolver.reshaped
 
-    def _same(self, sql: str, reference: exp.Expression, side: Side) -> bool:
+    def _same(self, sql: str, reference: exp.Expr, side: Side) -> bool:
         """Is `sql` the `reference` tree after a trip through the other dialect, renaming aside?
 
         The trip alone rewrites some forms (`IS NOT NULL`, `DATE '...'`): those are not losses.
@@ -155,7 +163,7 @@ class Rewriter:
                         f"{dialect} has no function {head}: rewrite this part or declare it under `functions`"
                     )
 
-    def _forward_one(self, tree: exp.Expression) -> str:
+    def _forward_one(self, tree: exp.Expr) -> str:
         source = tree.copy()
         fake, reshaped = self._step(tree, "forward", self.store)
         self._check_functions(fake, "fake")
@@ -173,7 +181,7 @@ class Rewriter:
             raise UnsupportedSQLError(f"{tree.key.upper()} does not survive the round trip")
         return fake
 
-    def _reverse_one(self, tree: exp.Expression) -> str:
+    def _reverse_one(self, tree: exp.Expr) -> str:
         real, _ = self._step(tree.copy(), "reverse", self.store)
         self._check_functions(real, "real")
         store = self._scratch()

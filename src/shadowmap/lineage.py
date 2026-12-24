@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -14,6 +14,7 @@ from .rewriter import Rewriter
 
 Level = Literal["upstream", "downstream", "both"]
 Side = Literal["real", "fake"]
+EdgeKind = Literal["fk", "flow"]
 Node = tuple[str, ...]  # (schema, table), (schema, table, column), or ("query", name[, column])
 
 
@@ -23,7 +24,7 @@ class Edge:
 
     source: Node
     target: Node
-    kind: Literal["fk", "flow"]
+    kind: EdgeKind
 
 
 @dataclass
@@ -55,8 +56,9 @@ class Lineage:
         for key, (_, table) in config.tables.items():
             for c in table.columns:
                 target = (*key, c.real.lower())
-                links = [(c.references, "fk")] if c.references else []
-                links += [(d, "flow") for d in c.derived_from]
+                links: list[tuple[str, EdgeKind]] = [(d, "flow") for d in c.derived_from]
+                if c.references:
+                    links.insert(0, (c.references, "fk"))
                 for ref, kind in links:
                     source = config.lookup(ref)[0]
                     graph.column_edges.add(Edge(source, target, kind))
@@ -106,12 +108,13 @@ class Lineage:
 
     @staticmethod
     def _reach(start: Node, edges: set[Edge], depth: int, direction: Level) -> set[Node]:
-        up, down = defaultdict(set), defaultdict(set)
+        up: dict[Node, set[Node]] = defaultdict(set)
+        down: dict[Node, set[Node]] = defaultdict(set)
         for e in edges:
             up[e.target].add(e.source)
             down[e.source].add(e.target)
 
-        def walk(graphs: list[dict[Node, set[Node]]]) -> set[Node]:
+        def walk(graphs: Sequence[Mapping[Node, set[Node]]]) -> set[Node]:
             seen, queue = {start}, deque([(start, 0)])
             while queue:
                 node, d = queue.popleft()
@@ -132,7 +135,7 @@ class Lineage:
         nodes = self._reach(start, edges, depth, direction)
         kept = sorted(e for e in edges if e.source in nodes and e.target in nodes)
         queries = {n[1] for n in nodes if n[0] == "query" and n[:2] not in self.config.tables}
-        real = {n for n in nodes if n[:2] in self.config.tables}
+        real: set[ColumnKey] = {n for n in nodes if n[:2] in self.config.tables}  # pyright: ignore[reportAssignmentType]
         return Slice({(n[0], n[1]) for n in real}, queries, kept, real if is_column else None)
 
     # ---- rendering -----------------------------------------------------------------------------

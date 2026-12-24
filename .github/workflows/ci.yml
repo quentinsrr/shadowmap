@@ -19,6 +19,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
+      - run: pyright
       - run: pytest -q
       - name: installer, in a throwaway home
         run: |

@@ -122,7 +122,7 @@ def _type(kind: exp.DataType, where: str, notes: list[str]) -> str:
     return "VARCHAR"
 
 
-def _number(node: exp.Expression) -> float | None:
+def _number(node: exp.Expr) -> float | None:
     while isinstance(node, (exp.Paren, exp.Cast)):
         node = node.this
     negative = isinstance(node, exp.Neg)
@@ -132,13 +132,13 @@ def _number(node: exp.Expression) -> float | None:
     return None
 
 
-def _column_name(node: exp.Expression) -> str | None:
+def _column_name(node: exp.Expr) -> str | None:
     while isinstance(node, (exp.Paren, exp.Cast)):
         node = node.this
     return node.name.lower() if isinstance(node, exp.Column) else None
 
 
-def _check(table: _Table, condition: exp.Expression) -> None:
+def _check(table: _Table, condition: exp.Expr) -> None:
     """Simple numeric bounds become min/max; anything else is ignored."""
     while isinstance(condition, exp.Paren):
         condition = condition.this
@@ -180,7 +180,7 @@ class _Reader:
         table = target.this if isinstance(target, exp.Schema) else target
         return (*self._key(table), cols)
 
-    def _constraint(self, table: _Table, node: exp.Expression, name: str | None = None) -> None:
+    def _constraint(self, table: _Table, node: exp.Expr, name: str | None = None) -> None:
         label = f"{table.schema}.{table.name}" + (f" ({name})" if name else "")
         if isinstance(node, exp.PrimaryKey):
             for ident in node.expressions:
@@ -301,10 +301,11 @@ def draft_mapping(
                 notes.append(f"{where}: the referenced table has no single primary key; link dropped")
                 return None
             column = keys[0].name
-        if target.column(column) is None:
+        found = target.column(column)
+        if found is None:
             notes.append(f"{where}: unknown referenced column; link dropped")
             return None
-        return target, target.column(column)
+        return target, found
 
     # Repair what an incomplete dump gets wrong instead of refusing the whole file.
     links: dict[tuple[str, str, str], tuple[_Table, _Column]] = {}

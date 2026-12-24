@@ -164,5 +164,6 @@ def mark_applied(private_dir: Path, workspace: Path, item: FileReview) -> None:
     path = baseline_path(private_dir, workspace)
     data = json.loads(path.read_text(encoding="utf-8"))
     fake = (workspace / "sql" / item.name).read_text(encoding="utf-8")
+    assert item.target is not None  # only applied files are marked
     data["files"][item.name] = {"real": str(item.target.resolve()), "sha": _digest(fake)}
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

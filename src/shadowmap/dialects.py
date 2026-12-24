@@ -22,7 +22,7 @@ TRUNC_UNITS = {
 }
 
 
-def _trunc(self: Oracle.Generator, node: exp.Expression) -> str:
+def _trunc(self: Oracle.Generator, node: exp.Expr) -> str:
     unit = node.args.get("unit")
     name = unit.name.upper() if unit is not None else "DAY"
     if name not in TRUNC_UNITS:
@@ -82,7 +82,7 @@ def _rownum(select: exp.Select) -> None:
 LOB_FUNCTIONS = {"GETLENGTH", "SUBSTR", "INSTR"}
 
 
-def canonical(tree: exp.Expression, dialect: str) -> exp.Expression:
+def canonical(tree: exp.Expr, dialect: str) -> exp.Expr:
     """Rewrite real-dialect idioms that have no mock equivalent into standard nodes, before translation."""
     if dialect.lower() != "oracle":
         return tree

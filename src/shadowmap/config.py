@@ -118,7 +118,7 @@ class Column(Strict):
     keys: dict[str, str] = Field(
         default_factory=dict, description="JSON columns: real key -> fake key, dotted for nested keys"
     )
-    synth: Synth = Field(default_factory=Synth)
+    synth: Synth = Field(default_factory=lambda: Synth.model_validate({}))
 
     @field_validator("regex")
     @classmethod

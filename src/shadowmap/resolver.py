@@ -37,7 +37,7 @@ JSON_CALLS = {"JSON_VALUE", "JSON_QUERY", "JSON_EXISTS"}
 JSON_EXTRACTS = (exp.JSONExtract, exp.JSONExtractScalar, exp.JSONValue)
 
 
-def _json_arg(node: exp.Expression) -> str:
+def _json_arg(node: exp.Expr) -> str:
     return "path" if isinstance(node, exp.JSONValue) else "expression"
 
 
@@ -127,7 +127,7 @@ class Resolver:
         self.done: set[int] = set()
         self.resolved: dict[int, Out] = {}  # id(Column node) -> what it denotes
         # Detached nodes stay referenced, so the ids stored above are never reused.
-        self.detached: list[exp.Expression] = []
+        self.detached: list[exp.Expr] = []
         self.info = Statement()
         self.builtins = builtins(MOCK_DIALECT if self.forward else config.real_dialect) | builtins(
             config.real_dialect if self.forward else MOCK_DIALECT
@@ -136,7 +136,7 @@ class Resolver:
         self.reshaped = False
 
     # ---- helpers -------------------------------------------------------------------------------
-    def _rename(self, ident: exp.Expression, name: str) -> None:
+    def _rename(self, ident: exp.Expr, name: str) -> None:
         ident.set("this", name)
         if not SAFE_NAME.match(name.lower()):
             ident.set("quoted", True)
@@ -148,7 +148,7 @@ class Resolver:
         self.done.add(id(ident))
         return ident
 
-    def _alias(self, ident: exp.Expression) -> tuple[str, str]:
+    def _alias(self, ident: exp.Expr) -> tuple[str, str]:
         src = ident.name
         dst = self.names.alias(src, bool(ident.args.get("quoted")))
         self._rename(ident, dst)
@@ -157,7 +157,7 @@ class Resolver:
         return src, dst
 
     # ---- statements ----------------------------------------------------------------------------
-    def run(self, tree: exp.Expression) -> Statement:
+    def run(self, tree: exp.Expr) -> Statement:
         if isinstance(tree, exp.Query):
             self.info.outputs = self.query(tree, {}, None)
         elif isinstance(tree, exp.Insert):
@@ -180,7 +180,7 @@ class Resolver:
                 )
         return self.info
 
-    def _target(self, node: exp.Expression | None, scope: Scope) -> Source:
+    def _target(self, node: exp.Expr | None, scope: Scope) -> Source:
         if not isinstance(node, exp.Table):
             raise UnsupportedSQLError("the statement target must be a table")
         self._source(node, scope, {}, None)
@@ -190,7 +190,7 @@ class Resolver:
         self.info.target = source.table
         return source
 
-    def _target_column(self, ident: exp.Expression, target: Source) -> Out:
+    def _target_column(self, ident: exp.Expr, target: Source) -> Out:
         out = target.columns.get(ident.name.lower())
         if out is None:
             raise UnknownIdentifierError(f"column {ident.name!r} is not declared in the target table")
@@ -230,7 +230,7 @@ class Resolver:
             raise UnsupportedSQLError("INSERT needs VALUES or a query")
         self._rest(node, scope, ctes, {"with_", "this", "expression"})
 
-    def _assign(self, node: exp.Expression, target: Source, scope: Scope, ctes: Ctes) -> None:
+    def _assign(self, node: exp.Expr, target: Source, scope: Scope, ctes: Ctes) -> None:
         if not isinstance(node, exp.EQ) or not isinstance(node.this, exp.Column):
             raise UnsupportedSQLError("only simple `column = expression` assignments are supported")
         left = node.this
@@ -295,16 +295,16 @@ class Resolver:
                 raise CollisionError(f"column {o.src!r}: alias it so that it matches the created table")
             self._write(out, o.origins)
 
-    def _rest(self, node: exp.Expression, scope: Scope, ctes: Ctes, skip: set[str]) -> None:
+    def _rest(self, node: exp.Expr, scope: Scope, ctes: Ctes, skip: set[str]) -> None:
         for key, value in node.args.items():
             if key in skip:
                 continue
             for child in value if isinstance(value, list) else [value]:
-                if isinstance(child, exp.Expression):
+                if isinstance(child, exp.Expr):
                     self.expr(child, scope, ctes)
 
     # ---- queries -------------------------------------------------------------------------------
-    def _with(self, node: exp.Expression, ctes: Ctes, outer: Scope | None) -> Ctes:
+    def _with(self, node: exp.Expr, ctes: Ctes, outer: Scope | None) -> Ctes:
         with_ = node.args.get("with_")
         if not with_:
             return ctes
@@ -345,7 +345,7 @@ class Resolver:
             for a, b in zip(left, right, strict=True)
         ]
 
-    def query(self, node: exp.Expression, ctes: Ctes, outer: Scope | None) -> list[Out]:
+    def query(self, node: exp.Expr, ctes: Ctes, outer: Scope | None) -> list[Out]:
         ctes = self._with(node, ctes, outer)
         if isinstance(node, exp.Select):
             return self._select(node, ctes, outer)
@@ -362,14 +362,14 @@ class Resolver:
         self._rest(node, Scope(outer, aliases=_as_columns(outs)), ctes, skip)
         return outs
 
-    def _from(self, node: exp.Expression, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
+    def _from(self, node: exp.Expr, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
         if node.args.get("from_"):
             self._source(node.args["from_"].this, scope, ctes, outer)
         self._joins(node, scope, ctes, outer)
         for lateral in node.args.get("laterals") or []:
             self._source(lateral, scope, ctes, outer)
 
-    def _joins(self, node: exp.Expression, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
+    def _joins(self, node: exp.Expr, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
         for join in node.args.get("joins") or []:
             if join.args.get("method"):
                 raise UnsupportedSQLError(f"{join.args['method']} JOIN is not supported, use ON")
@@ -394,7 +394,7 @@ class Resolver:
                 scope.merged.add(low)
                 self._rename(ident, found[0][0].dst)
 
-    def _source(self, node: exp.Expression, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
+    def _source(self, node: exp.Expr, scope: Scope, ctes: Ctes, outer: Scope | None) -> None:
         if node.args.get("pivots") or node.args.get("match_recognize"):
             raise UnsupportedSQLError("PIVOT, UNPIVOT and MATCH_RECOGNIZE are not supported")
         alias = node.args.get("alias")
@@ -428,7 +428,7 @@ class Resolver:
                     for k, v in node.args.items()
                     if k not in ("alias", "joins")
                     for c in (v if isinstance(v, list) else [v])
-                    if isinstance(c, exp.Expression)
+                    if isinstance(c, exp.Expr)
                 )
             )
             names = [self._alias(c) for c in alias_columns]
@@ -515,7 +515,7 @@ class Resolver:
             self.expr(node.args["order"], scope, ctes, alias_first=True)
         return outs
 
-    def _star(self, node: exp.Expression, scope: Scope) -> list[Out]:
+    def _star(self, node: exp.Expr, scope: Scope) -> list[Out]:
         star = node.this if isinstance(node, exp.Column) else node
         if star.args.get("replace") or star.args.get("rename"):
             raise UnsupportedSQLError("SELECT * REPLACE/RENAME is not supported")
@@ -551,7 +551,7 @@ class Resolver:
         return outs
 
     # ---- expressions ---------------------------------------------------------------------------
-    def _direct(self, node: exp.Expression) -> ColumnKey | None:
+    def _direct(self, node: exp.Expr) -> ColumnKey | None:
         out = self.resolved.get(id(node))
         return out.direct if out else None
 
@@ -564,7 +564,7 @@ class Resolver:
 
     def expr(
         self,
-        node: exp.Expression,
+        node: exp.Expr,
         scope: Scope,
         ctes: Ctes,
         values: dict[str, str] | None = None,
@@ -581,7 +581,7 @@ class Resolver:
                 if self._compared(node):
                     node.set("this", self.names.number(node.this))
                 return NO_ORIGIN
-            role = "unit" if isinstance(node.parent, exp.Interval) else TECHNICAL.get(node.arg_key)
+            role = "unit" if isinstance(node.parent, exp.Interval) else TECHNICAL.get(node.arg_key or "")
             if role:
                 self.names.technical(node.this, role)
             else:
@@ -657,7 +657,7 @@ class Resolver:
         return frozenset(origins)
 
     def _json(
-        self, node: exp.Expression, scope: Scope, ctes: Ctes, alias_first: bool
+        self, node: exp.Expr, scope: Scope, ctes: Ctes, alias_first: bool
     ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
         """Translate the keys of a JSON path through the `keys` of the JSON column it reads."""
         origins, keys, prefix = self._json_base(node.this, scope, ctes, alias_first)
@@ -668,11 +668,11 @@ class Resolver:
             node.set("only_json_types", True)
         prefix = self._json_path(node.args[_json_arg(node)], keys, prefix)
         for key, child in node.args.items():
-            if key not in ("this", _json_arg(node)) and isinstance(child, exp.Expression):
+            if key not in ("this", _json_arg(node)) and isinstance(child, exp.Expr):
                 origins |= self.expr(child, scope, ctes, None, alias_first)
         return origins, keys, prefix
 
-    def _json_chain(self, node: exp.Expression) -> exp.Expression:
+    def _json_chain(self, node: exp.Expr) -> exp.Expr:
         """PostgreSQL `col #>> '{a,b}'` is exactly `col->'a'->>'b'`: rewritten as such, then translated."""
         path = node.expression
         if not (isinstance(path, exp.Literal) and path.is_string):
@@ -685,9 +685,7 @@ class Resolver:
             raise UnsupportedSQLError("this #> path is not supported, write it with -> and ->>")
         return self._chain(node, node.this, keys, isinstance(node, exp.JSONBExtractScalar))
 
-    def _chain(
-        self, node: exp.Expression, base: exp.Expression, keys: list[str], scalar: bool
-    ) -> exp.Expression:
+    def _chain(self, node: exp.Expr, base: exp.Expr, keys: list[str], scalar: bool) -> exp.Expr:
         if not keys or any(not k or k.isdigit() for k in keys):
             # Numbers are array indexes or keys, depending on the value: no single chain says the same.
             raise UnsupportedSQLError("this JSON path is not supported, write it with -> and ->>")
@@ -716,7 +714,7 @@ class Resolver:
         return origins
 
     def _json_base(
-        self, base: exp.Expression, scope: Scope, ctes: Ctes, alias_first: bool
+        self, base: exp.Expr, scope: Scope, ctes: Ctes, alias_first: bool
     ) -> tuple[frozenset[ColumnKey], dict[tuple[str, ...], tuple[str, ...]], tuple[str, ...]]:
         if self.config.real_dialect in JSON_REFUSED:
             # sqlglot writes their paths in forms it cannot read back (`JSON_VALUE(...) ->> '$'`).
@@ -738,7 +736,7 @@ class Resolver:
 
     @staticmethod
     def _json_path(
-        path: exp.Expression, keys: dict[tuple[str, ...], tuple[str, ...]], prefix: tuple[str, ...]
+        path: exp.Expr, keys: dict[tuple[str, ...], tuple[str, ...]], prefix: tuple[str, ...]
     ) -> tuple[str, ...]:
         for part in path.expressions:
             if isinstance(part, exp.JSONPathRoot):
@@ -757,7 +755,7 @@ class Resolver:
             part.set("this", keys[prefix][-1])
         return prefix
 
-    def _compared(self, node: exp.Expression) -> bool:
+    def _compared(self, node: exp.Expr) -> bool:
         """Is this literal a data value (filter operand, inserted value, CASE result)?"""
         child, parent = node, node.parent
         while isinstance(parent, (exp.Paren, exp.Neg, exp.Cast)):
@@ -770,7 +768,7 @@ class Resolver:
             return child.arg_key == "default"
         return False
 
-    def _schema(self, node: exp.Expression, source: Source) -> None:
+    def _schema(self, node: exp.Expr, source: Source) -> None:
         db = node.args["db"]
         if node.args.get("catalog") or source.db is None or db.name.lower() != source.db[0]:
             raise UnknownIdentifierError(f"qualifier {db.name!r} does not match a source of this scope")
