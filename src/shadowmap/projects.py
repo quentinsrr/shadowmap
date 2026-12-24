@@ -70,7 +70,8 @@ class Registry:
         target = str(config.resolve())
         return next((p for p in self.load() if p.config == target), None)
 
-    def add(self, name: str, config: Path, workspace: Path) -> Project:
+    def _checked(self, projects: list[Project], name: str, config: Path, workspace: Path) -> Project:
+        """A project with valid paths that clash with none of `projects`."""
         name = name.strip()
         if not NAME.match(name):
             raise ConfigError("project names use letters, digits, spaces, dots, dashes and _ (63 at most)")
@@ -79,13 +80,32 @@ class Registry:
             raise ConfigError(f"{config} does not exist")
         if workspace == config.parent or config.is_relative_to(workspace):
             raise ConfigError("the workspace must not contain the mapping file")
-        projects = self.load()
+        if workspace.is_file():
+            raise ConfigError(f"{workspace} is a file, not a folder")
         if any(p.name == name for p in projects):
             raise ConfigError(f"a project is already named {name!r}")
         if any(p.config == str(config) for p in projects):
             raise ConfigError(f"{config} is already registered")
-        project = Project(name, str(config), str(workspace))
+        for p in projects:
+            other = Path(p.workspace)
+            if workspace == other or workspace.is_relative_to(other) or other.is_relative_to(workspace):
+                raise ConfigError(f"the workspace overlaps the workspace of project {p.name!r}")
+        return Project(name, str(config), str(workspace))
+
+    def add(self, name: str, config: Path, workspace: Path) -> Project:
+        projects = self.load()
+        project = self._checked(projects, name, config, workspace)
         self._save([*projects, project])
+        return project
+
+    def update(self, name: str, new_name: str, config: Path, workspace: Path) -> Project:
+        """Rename the project or point it at other paths. No file is moved."""
+        projects = self.load()
+        if not any(p.name == name for p in projects):
+            raise ConfigError(f"no project named {name!r}")
+        others = [p for p in projects if p.name != name]
+        project = self._checked(others, new_name, config, workspace)
+        self._save([project if p.name == name else p for p in projects])
         return project
 
     def ensure(self, config: Path, workspace: Path) -> Project:
@@ -115,10 +135,12 @@ def create_project(
     directory: Path,
     databases: list[dict[str, Any]],
     queries: list[dict[str, Any]] | None = None,
+    workspace: Path | None = None,
 ) -> tuple[Project, list[str]]:
     """Create `directory/shadowmap.yaml` from the DDL of one or several databases and register it.
 
     `databases` holds `{ddl, dialect, default_schema}`: the first database's dialect becomes the default.
+    The workspace defaults to `directory/workspace`.
     """
     if not databases:
         raise ConfigError("add at least one database (a DDL file with CREATE TABLE statements)")
@@ -154,7 +176,7 @@ def create_project(
             notes += more
         if queries:
             mapping._edit(mapping.read()[1], lambda doc: doc_queries(doc, queries))
-        project = registry.add(name, config, directory / "workspace")
+        project = registry.add(name, config, workspace or directory / "workspace")
     except BaseException:
         config.unlink(missing_ok=True)
         raise

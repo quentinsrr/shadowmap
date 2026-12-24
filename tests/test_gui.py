@@ -351,3 +351,31 @@ def test_names_csv_from_the_page(served):
     stale = edited.replace("tbl_clients,buyers", "tbl_clients,patrons")
     assert call("/api/mapping/csv", {"csv": stale, "version": version})[0] == 409
     assert call("/api/mapping/csv", {"csv": "a,b\n", "version": call("/api/mapping")[1]["version"]})[0] == 400
+
+
+def test_projects_choose_and_change_paths(served, tmp_path):
+    call, _, _ = served
+    body = {
+        "name": "rh",
+        "directory": str(tmp_path / "private" / "rh"),
+        "workspace": str(tmp_path / "fake" / "rh"),
+        "databases": [{"ddl": str(FIXTURES / "pg_dump.sql"), "dialect": "postgres"}],
+    }
+    status, out = call("/api/projects/create", body, name="")
+    assert status == 200 and out["project"]["workspace"] == str(tmp_path / "fake" / "rh"), out
+    assert call("/api/generate", {"depth": 1}, name="rh")[0] == 200
+    assert (tmp_path / "fake" / "rh" / "manifest.json").is_file()
+    # another project cannot share or nest in that workspace
+    other = {**body, "name": "paie", "directory": str(tmp_path / "private" / "paie")}
+    for ws in (tmp_path / "fake" / "rh", tmp_path / "fake" / "rh" / "sub", tmp_path / "fake"):
+        status, out = call("/api/projects/create", {**other, "workspace": str(ws)}, name="")
+        assert status == 400 and "overlaps" in out["error"], out
+    # rename and move the workspace: only paths change
+    change = {"name": "rh", "new_name": "hr", "workspace": str(tmp_path / "fake2")}
+    status, out = call("/api/projects/update", change, name="")
+    assert status == 200 and out["name"] == "hr" and out["workspace"] == str(tmp_path / "fake2"), out
+    assert not out["generated"] and (tmp_path / "fake" / "rh" / "manifest.json").is_file()
+    assert call("/api/status", name="hr")[0] == 200
+    bad = {"name": "hr", "workspace": str(tmp_path / "private" / "rh")}
+    assert call("/api/projects/update", bad, name="")[0] == 400
+    assert call("/api/projects/update", {"name": "nope"}, name="")[0] == 400

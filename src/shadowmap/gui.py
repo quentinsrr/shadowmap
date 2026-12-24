@@ -256,6 +256,11 @@ class ProjectView:
         return {"tables": tables, "notes": notes}
 
 
+def _folder(value: Any) -> Path | None:
+    text = str(value or "").strip()
+    return Path(text).expanduser() if text else None
+
+
 class Gui:
     """Every project of the registry, served on one local port."""
 
@@ -278,12 +283,11 @@ class Gui:
 
     def add(self, data: dict[str, Any]) -> dict[str, Any]:
         config = Path(str(data.get("config", ""))).expanduser()
-        workspace = str(data.get("workspace") or "").strip()
         with self.lock:
             project = self.registry.add(
                 str(data.get("name", "")),
                 config,
-                Path(workspace) if workspace else config.parent / "workspace",
+                _folder(data.get("workspace")) or config.parent / "workspace",
             )
         return project.to_dict()
 
@@ -295,8 +299,21 @@ class Gui:
                 Path(str(data.get("directory", ""))),
                 [dict(d) for d in data.get("databases", [])],
                 [dict(q) for q in data.get("queries", [])],
+                _folder(data.get("workspace")),
             )
         return {"project": project.to_dict(), "notes": notes}
+
+    def update(self, data: dict[str, Any]) -> dict[str, Any]:
+        name = str(data.get("name", ""))
+        with self.lock:
+            current = self.registry.get(name)
+            project = self.registry.update(
+                name,
+                str(data.get("new_name") or name),
+                Path(str(data.get("config") or current.config)),
+                _folder(data.get("workspace")) or Path(current.workspace),
+            )
+        return project.to_dict()
 
     def remove(self, name: str) -> dict[str, Any]:
         with self.lock:
@@ -339,6 +356,7 @@ def _handler(gui: Gui) -> type[BaseHTTPRequestHandler]:
         return {
             "/api/projects/add": lambda: gui.add(data),
             "/api/projects/create": lambda: gui.create(data),
+            "/api/projects/update": lambda: gui.update(data),
             "/api/projects/remove": lambda: gui.remove(str(data.get("name", ""))),
             "/api/shutdown": gui.shutdown,
             "/api/apply": lambda: {"written": project().apply([str(n) for n in data.get("names", [])])},

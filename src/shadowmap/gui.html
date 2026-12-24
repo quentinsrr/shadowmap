@@ -195,7 +195,7 @@ const page = $("page");
 
 // ---- preferences (browser only) -------------------------------------------------------------
 const PREFS_KEY = "shadowmap.prefs";
-const DEFAULT_PREFS = { theme: "system", reviewView: "diff", confirmApply: true, autoRefresh: 0, expandAll: false };
+const DEFAULT_PREFS = { projectsRoot: "~/shadowmap-projects", workspacesRoot: "", theme: "system", reviewView: "diff", confirmApply: true, autoRefresh: 0, expandAll: false };
 let prefs = { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")) };
 function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); applyTheme(); scheduleRefresh(); }
 function applyTheme() {
@@ -794,7 +794,15 @@ views.settings = async () => {
   const refresh = el("select", { onchange: () => { prefs.autoRefresh = +refresh.value; savePrefs(); } },
     [[0, "Off"], [15, "Every 15 s"], [30, "Every 30 s"], [60, "Every minute"]].map(([n, l]) => el("option", { value: n }, l)));
   refresh.value = String(prefs.autoRefresh);
+  const folderPref = (key, placeholder, title) => {
+    const input = pathInput(prefs[key], placeholder, title, "dir", "all");
+    input.input.addEventListener("change", () => { prefs[key] = input.input.value.trim(); savePrefs(); });
+    input.input.addEventListener("input", () => { prefs[key] = input.input.value.trim(); savePrefs(); });
+    return input;
+  };
   const interface_ = el("div", { class: "form" },
+    field("New projects", folderPref("projectsRoot", "~/shadowmap-projects", "Default folder for private files"), "Default folder for the private files of a new project: one sub-folder per project."),
+    field("New workspaces", folderPref("workspacesRoot", "empty: inside the private folder", "Default folder for workspaces"), "Default folder for the fake copies the agent works in. Empty: inside each private folder."),
     field("Theme", theme), field("Default review view", view),
     field("Confirm before applying", el("label", { class: "switch" }, confirmBox, "Ask before writing real files")),
     field("Expand files", el("label", { class: "switch" }, expand, "Open every file in the review")),
@@ -864,6 +872,26 @@ views.sources = async () => {
 };
 
 // ---- projects -------------------------------------------------------------------------------
+function editProject(p, box) {
+  if (box.querySelector(".form")) return;
+  const name = el("input", { type: "text", value: p.name, spellcheck: "false" });
+  const config = pathInput(p.config, "/path/to/shadowmap.yaml", "Choose the mapping file", "file", "yaml");
+  const ws = pathInput(p.workspace, "", "Folder of the agent workspace", "dir", "all");
+  const form = el("div", { class: "form" },
+    el("label", {}, "Name"), el("div", {}, name),
+    el("label", {}, "Mapping file"), el("div", {}, config, el("div", { class: "help" }, "Only the path is changed: move the files yourself first.")),
+    el("label", {}, "Workspace"), el("div", {}, ws, el("div", { class: "help" }, "A new folder is empty until you generate the workspace there.")),
+    el("label", {}, ""), el("div", { class: "actions" },
+      el("button", { class: "btn", onclick: () => form.remove() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        try {
+          const r = await call("/api/projects/update", { name: p.name, new_name: name.value.trim(), config: config.input.value.trim(), workspace: ws.input.value.trim() });
+          toast(`Project ${r.name} saved`, "good");
+          await loadProjects(p.name === project ? r.name : project); go("projects", true);
+        } catch (e) { toast(e.message, "bad"); }
+      } }, "Save")));
+  box.append(form);
+}
 views.projects = async () => {
   const list = await call("/api/projects");
   const cards = list.length ? el("div", {}, list.map(p => el("div", { class: "project" },
@@ -872,6 +900,7 @@ views.projects = async () => {
     el("div", { class: "paths" }, "mapping  " + p.config, el("br"), "workspace  " + p.workspace),
     el("div", { class: "acts" },
       el("button", { class: "btn", disabled: !p.exists || undefined, onclick: async () => { await loadProjects(p.name); go("overview", true); } }, "Open"),
+      el("button", { class: "btn", onclick: e => editProject(p, e.target.closest(".project")) }, "Edit paths"),
       el("button", { class: "btn danger", onclick: async () => {
         if (!(await ask(`Forget ${p.name}?`, "The project leaves this list. Its mapping, workspace and real files are left untouched.", "Forget", true))) return;
         try { await call("/api/projects/remove", { name: p.name }); await loadProjects(); go("projects", true); } catch (e) { toast(e.message, "bad"); }
@@ -880,9 +909,17 @@ views.projects = async () => {
 
   // new project
   const name = el("input", { type: "text", placeholder: "my-project", spellcheck: "false" });
-  const dir = pathInput("", "~/shadowmap-projects/my-project", "Folder for the private files (mapping, pseudonyms)", "dir", "all");
-  name.addEventListener("input", () => { if (!dir.input.dataset.touched) dir.input.value = name.value ? `~/shadowmap-projects/${name.value.trim()}` : ""; });
+  const root = (prefs.projectsRoot || "~/shadowmap-projects").replace(/\/+$/, "");
+  const wsRoot = (prefs.workspacesRoot || "").replace(/\/+$/, "");
+  const dir = pathInput("", `${root}/my-project`, "Folder for the private files (mapping, pseudonyms)", "dir", "all");
+  const ws = pathInput("", wsRoot ? `${wsRoot}/my-project` : "default: workspace inside the private folder", "Folder of the agent workspace", "dir", "all");
+  name.addEventListener("input", () => {
+    const n = name.value.trim();
+    if (!dir.input.dataset.touched) dir.input.value = n ? `${root}/${n}` : "";
+    if (!ws.input.dataset.touched && wsRoot) ws.input.value = n ? `${wsRoot}/${n}` : "";
+  });
   dir.input.addEventListener("input", () => { dir.input.dataset.touched = "1"; });
+  ws.input.addEventListener("input", () => { ws.input.dataset.touched = "1"; });
   const dbs = el("div", { class: "rows" });
   const addDb = (dialect = "postgres") => {
     const ddl = pathInput("", "/path/to/schema.sql", "Choose the DDL file", "file", "sql");
@@ -903,7 +940,7 @@ views.projects = async () => {
     queries.append(row);
   };
   const create = el("button", { class: "btn primary", onclick: async () => {
-    const body = { name: name.value.trim(), directory: dir.input.value.trim(),
+    const body = { name: name.value.trim(), directory: dir.input.value.trim(), workspace: ws.input.value.trim(),
       databases: [...dbs.children].map(r => r.value()).filter(d => d.ddl), queries: [...queries.children].map(r => r.value()).filter(q => q.path) };
     if (!body.name || !body.directory) { toast("Give the project a name and a folder", "bad"); return; }
     create.disabled = true;
@@ -930,7 +967,8 @@ views.projects = async () => {
     el("section", { class: "card" }, el("header", {}, el("h2", {}, "Your projects")), cards),
     card("New project", el("div", { class: "form" },
       el("label", {}, "Name"), el("div", {}, name),
-      el("label", {}, "Private folder"), el("div", {}, dir, el("div", { class: "help" }, "Holds shadowmap.yaml and the pseudonyms. Keep it outside your repositories; the workspace is created inside.")),
+      el("label", {}, "Private folder"), el("div", {}, dir, el("div", { class: "help" }, "Holds shadowmap.yaml and the pseudonyms. Keep it outside your repositories.")),
+      el("label", {}, "Workspace"), el("div", {}, ws, el("div", { class: "help" }, "The fake copy the agent works in. Empty: a workspace folder inside the private folder. Default folders: Settings, Interface.")),
       el("label", {}, "Databases"), el("div", {}, dbs, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => addDb("oracle") }, "Add a database")),
         el("div", { class: "help" }, "One DDL file per database (CREATE TABLE statements), each with its dialect and the schema of its unqualified tables. MongoDB: a JSON file of sample documents by collection, the database name as schema.")),
       el("label", {}, "Real query files"), el("div", {}, queries, el("div", { class: "actions" }, el("button", { class: "btn", onclick: addQuery }, "Add a pattern")),
