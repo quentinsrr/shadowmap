@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "shadowmap"
-version = "0.7.0"
+version = "0.8.0"
 description = "Bidirectional real/fake mapping so CLI agents can work on data projects without seeing real names, secrets or data"
 readme = "README.md"
 license = "MIT"

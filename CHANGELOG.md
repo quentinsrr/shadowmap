@@ -1,27 +1,32 @@
 # Changelog
 
-## Unreleased
-
-- Structure: CLI split by command group (`cli/`), MongoDB translation split (`mongo_expr`), GUI routes declared with `@get`/`@post`, resolver `expr()` split into ordered steps.
-- Type checking: pyright (standard mode) runs in CI; sqlglot nodes are typed `exp.Expr`, their real base class. `docs/architecture.md` describes the layers, the translators and the two guards.
-
-- GUI: choose the workspace folder of a new project, edit the name and paths of a project ("Edit paths"), and set default folders for new projects and workspaces (Projects page). Two projects can no longer share or nest workspaces, and no mapping file can sit inside a workspace (the agent would read it; regenerating would delete it).
-- GUI: concurrent requests no longer fail with "connection is busy" (DuckDB lookups use private connections).
+## 0.8.0 - 2026-12-24
 
 ### Added
+- Page: choose the workspace folder of a new project, edit the name and paths of a project ("Edit paths"),
+  and set default folders for new projects and workspaces (Projects page).
 - `SHADOWMAP_REAL=1 pytest tests/test_real_engines.py`: round trips, JSON paths included, checked on PostgreSQL 17, Oracle 23ai and
   MongoDB 7, each in a throwaway Docker container; the mock MongoDB engine is compared with MongoDB too.
   Also run weekly on GitHub (workflow `real-engines`).
 - `review` names SQL files left outside `sql/`, and warns when the mapping is newer than the workspace.
 - `scan` gives the line numbers of each finding, never the text found.
+- `docs/architecture.md`: layers, translators, the two guards, error rules.
 
 ### Changed
-- A folder or a missing file given as a query file gets a clear error instead of an OS error.
+- Two projects can no longer share or nest workspaces, and no mapping file can sit inside a workspace
+  (the agent would read it; regenerating would delete it).
 - An unknown column, table, function, JSON key, dbt ref, or MongoDB field or collection (agent side) suggests a close name of the same side (real names for real SQL, fake names for the agent).
+- A folder or a missing file given as a query file gets a clear error instead of an OS error.
 - `generate` says why a table with `rows: 0` is empty. The workspace guide asks for new queries in `sql/`.
-- Mock data: DECIMAL(p, s) values fit their precision (DECIMAL(3,2) failed with a conversion error).
 - `init` says its mapping is an example; `generate` notes when no query goes to the agent; `slice` suggests a
   close name of the same side.
+- Code structure: CLI split by command group (`cli/`), MongoDB translation split (`mongo_expr`), page routes
+  declared with `@get`/`@post`, resolver `expr()`, review and mock-row synthesis split into named steps.
+- Type checking: pyright (standard mode) runs in CI; sqlglot nodes are typed `exp.Expr`, their real base class.
+
+### Fixed
+- Mock data: DECIMAL(p, s) values fit their precision (DECIMAL(3,2) failed with a conversion error).
+- Page: concurrent requests no longer fail with "connection is busy" (DuckDB lookups use private connections).
 
 ## 0.7.0
 
