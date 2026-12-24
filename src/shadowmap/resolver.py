@@ -6,8 +6,9 @@ It fails closed: an identifier that no rule handled raises instead of passing th
 from __future__ import annotations
 
 import difflib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from typing import Any, TypeGuard
 
 from sqlglot import exp, jsonpath
 from sqlglot.errors import SqlglotError
@@ -570,56 +571,80 @@ class Resolver:
         values: dict[str, str] | None = None,
         alias_first: bool = False,
     ) -> frozenset[ColumnKey]:
-        """Translate an expression and return the base columns it reads."""
-        if isinstance(node, exp.Query):
-            outs = self.query(node, ctes, scope)
-            return frozenset().union(*(o.origins for o in outs))
-        if isinstance(node, exp.Column):
-            return self._column(node, scope, alias_first).origins
-        if isinstance(node, exp.Literal):
-            if not node.is_string:
-                if self._compared(node):
-                    node.set("this", self.names.number(node.this))
-                return NO_ORIGIN
-            role = "unit" if isinstance(node.parent, exp.Interval) else TECHNICAL.get(node.arg_key or "")
-            if role:
-                self.names.technical(node.this, role)
-            else:
-                node.set("this", self.names.literal(node.this, values))
+        """Translate an expression and return the base columns it reads.
+
+        Steps, in order: leaves (queries, columns, literals, placeholders) end here; JSON accessors are
+        unfolded into one form; constructs that can hide names are refused; function names are translated;
+        then the children are translated in turn.
+        """
+        for types, leaf in self._LEAVES:
+            if isinstance(node, types):
+                done = leaf(self, node, scope, ctes, values, alias_first)
+                if done is not None:
+                    return done
+        node = self._unfold_json(node)
+        if isinstance(node, JSON_EXTRACTS) and isinstance(node.args.get(_json_arg(node)), exp.JSONPath):
+            return self._json(node, scope, ctes, alias_first)[0]
+        _refuse(node)
+        if _is_json_call(node):
+            return self._json_call(node, scope, ctes, alias_first)
+        self._rename_calls(node)
+        return self._children(node, scope, ctes, alias_first)
+
+    def _query_leaf(self, node: exp.Expr, scope: Scope, ctes: Ctes, *_: Any) -> frozenset[ColumnKey]:
+        outs = self.query(node, ctes, scope)
+        return frozenset().union(*(o.origins for o in outs))
+
+    def _column_leaf(
+        self, node: exp.Column, scope: Scope, ctes: Ctes, values: Any, alias_first: bool
+    ) -> frozenset[ColumnKey]:
+        return self._column(node, scope, alias_first).origins
+
+    def _literal_leaf(
+        self, node: exp.Literal, scope: Scope, ctes: Ctes, values: dict[str, str] | None, *_: Any
+    ) -> frozenset[ColumnKey]:
+        if not node.is_string:
+            if self._compared(node):
+                node.set("this", self.names.number(node.this))
             return NO_ORIGIN
+        role = "unit" if isinstance(node.parent, exp.Interval) else TECHNICAL.get(node.arg_key or "")
+        if role:
+            self.names.technical(node.this, role)
+        else:
+            node.set("this", self.names.literal(node.this, values))
+        return NO_ORIGIN
+
+    def _placeholder_leaf(self, node: exp.Placeholder, *_: Any) -> frozenset[ColumnKey] | None:
+        if isinstance(node.this, exp.Identifier):
+            self._alias(node.this)  # %(name)s
+            return NO_ORIGIN
+        if isinstance(node.this, str) and node.this:
+            node.set("this", self.names.alias(node.this))
+            return NO_ORIGIN
+        return None  # bare ? or %s: nothing to translate
+
+    #: Leaf handlers, tried in order; a handler returning None lets the node go on to the next steps.
+    _LEAVES: tuple[tuple[type | tuple[type, ...], Callable[..., frozenset[ColumnKey] | None]], ...] = (
+        (exp.Query, _query_leaf),
+        (exp.Column, _column_leaf),
+        (exp.Literal, _literal_leaf),
+        (exp.Placeholder, _placeholder_leaf),
+    )
+
+    def _unfold_json(self, node: exp.Expr) -> exp.Expr:
+        """`->`/`->>` chains and jsonb_extract_path(_text) calls become one JSON accessor with a path."""
         if isinstance(node, (exp.JSONBExtract, exp.JSONBExtractScalar)):
-            node = self._json_chain(node)
-        elif isinstance(node, exp.Anonymous) and node.name.upper() in JSONB_PATH_CALLS:
+            return self._json_chain(node)
+        if isinstance(node, exp.Anonymous) and node.name.upper() in JSONB_PATH_CALLS:
             # jsonb_extract_path(_text)(col, 'a', 'b') is col #> / #>> '{a,b}'.
             base, *rest = node.expressions or [None]
             if base is None or not rest or not all(isinstance(k, exp.Literal) and k.is_string for k in rest):
                 raise UnsupportedSQLError("jsonb_extract_path needs constant keys")
-            node = self._chain(node, base, [k.this for k in rest], node.name.upper().endswith("_TEXT"))
-        if isinstance(node, JSON_EXTRACTS) and isinstance(node.args.get(_json_arg(node)), exp.JSONPath):
-            return self._json(node, scope, ctes, alias_first)[0]
-        if isinstance(node, (exp.JSONPath, exp.JSONPathPart, exp.Command, exp.Hint)):
-            raise UnsupportedSQLError(f"{node.key.upper()} can hide names and is not supported")
-        if isinstance(node, (exp.RawString, exp.National, exp.HexString, exp.ByteString, exp.UnicodeString)):
-            raise UnsupportedSQLError("prefixed string literals are not supported")
-        if isinstance(node, exp.DataType) and node.this == exp.DataType.Type.USERDEFINED:
-            raise UnsupportedSQLError("user-defined types are not supported")
-        if isinstance(node, exp.Placeholder) and isinstance(node.this, exp.Identifier):
-            self._alias(node.this)  # %(name)s
-            return NO_ORIGIN
-        if isinstance(node, exp.Placeholder) and isinstance(node.this, str) and node.this:
-            node.set("this", self.names.alias(node.this))
-            return NO_ORIGIN
-        if isinstance(node, exp.Parameter):
-            raise UnsupportedSQLError("@parameters are not supported, use :name")
-        if (
-            isinstance(node, exp.Anonymous)
-            and node.name.upper() in JSON_CALLS
-            and len(node.expressions) >= 2
-            and isinstance(node.expressions[1], exp.Literal)
-            and node.expressions[1].is_string
-            and node.expressions[1].this.startswith("$")
-        ):
-            return self._json_call(node, scope, ctes, alias_first)
+            return self._chain(node, base, [k.this for k in rest], node.name.upper().endswith("_TEXT"))
+        return node
+
+    def _rename_calls(self, node: exp.Expr) -> None:
+        """Declared functions get their real or fake name; window names are aliases."""
         if isinstance(node, (exp.Anonymous, exp.AnonymousAggFunc)):
             name = node.name
             if name.lower() in self.functions:
@@ -634,6 +659,8 @@ class Resolver:
                 if isinstance(node.args.get(key), exp.Identifier):
                     self._alias(node.args[key])
 
+    def _children(self, node: exp.Expr, scope: Scope, ctes: Ctes, alias_first: bool) -> frozenset[ColumnKey]:
+        """Translate the children; literals compared with a column take that column's mapped values."""
         hint = None
         if isinstance(node, COMPARISONS) or (isinstance(node, exp.Case) and node.this):
             for child in (node.this, node.args.get("expression")):
@@ -843,6 +870,35 @@ class Resolver:
             )
         self._rename(node.this, out.dst)
         return out
+
+
+#: Constructs refused because they can hide names from the resolver, with the reason given to the user.
+REFUSED: tuple[tuple[tuple[type, ...], str], ...] = (
+    ((exp.JSONPath, exp.JSONPathPart, exp.Command, exp.Hint), "{} can hide names and is not supported"),
+    (
+        (exp.RawString, exp.National, exp.HexString, exp.ByteString, exp.UnicodeString),
+        "prefixed string literals are not supported",
+    ),
+    ((exp.Parameter,), "@parameters are not supported, use :name"),
+)
+
+
+def _refuse(node: exp.Expr) -> None:
+    for types, message in REFUSED:
+        if isinstance(node, types):
+            raise UnsupportedSQLError(message.format(node.key.upper()))
+    if isinstance(node, exp.DataType) and node.this == exp.DataType.Type.USERDEFINED:
+        raise UnsupportedSQLError("user-defined types are not supported")
+
+
+def _is_json_call(node: exp.Expr) -> TypeGuard[exp.Anonymous]:
+    """JSON_VALUE(col, '$.a') and the like: a JSON function with a constant path."""
+    if not isinstance(node, exp.Anonymous) or node.name.upper() not in JSON_CALLS:
+        return False
+    if len(node.expressions) < 2:
+        return False
+    path = node.expressions[1]
+    return isinstance(path, exp.Literal) and path.is_string and path.this.startswith("$")
 
 
 def _hint(name: str, candidates) -> str:
