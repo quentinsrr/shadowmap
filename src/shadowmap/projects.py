@@ -145,33 +145,51 @@ def create_project(
     """Create `directory/shadowmap.yaml` from the DDL of one or several databases and register it.
 
     `databases` holds `{ddl, dialect, default_schema}`: the first database's dialect becomes the default.
-    The workspace defaults to `directory/workspace`.
+    The workspace defaults to `directory/workspace`. Nothing is left behind when a step fails.
     """
-    if not databases:
-        raise ConfigError("add at least one database (a DDL file with CREATE TABLE statements)")
-    directory = directory.expanduser().resolve()
-    config = directory / "shadowmap.yaml"
+    config = _new_config(registry, name, directory)
+    sources = _read_sources(databases)
+    return _write_project(registry, name, config, sources, queries, workspace or config.parent / "workspace")
+
+
+def _new_config(registry: Registry, name: str, directory: Path) -> Path:
+    """The mapping file to create, once the name and the folder are known to be free."""
+    config = directory.expanduser().resolve() / "shadowmap.yaml"
     if config.exists():
         raise ConfigError(f"{config} already exists: add it as an existing project instead")
     if not NAME.match(name.strip()):
         raise ConfigError("project names use letters, digits, spaces, dots, dashes and _ (63 at most)")
     if any(p.name == name.strip() for p in registry.load()):
         raise ConfigError(f"a project is already named {name.strip()!r}")
+    return config
+
+
+def _read_sources(databases: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """(DDL text, dialect, default schema) of each database."""
+    if not databases:
+        raise ConfigError("add at least one database (a DDL file with CREATE TABLE statements)")
     sources = []
     for db in databases:
         ddl = Path(str(db.get("ddl", ""))).expanduser()
         if not ddl.is_file():
             raise ConfigError(f"DDL file {ddl} does not exist")
-        sources.append(
-            (
-                ddl.read_text(encoding="utf-8"),
-                str(db.get("dialect") or "postgres"),
-                str(db.get("default_schema") or "public"),
-            )
-        )
+        dialect = str(db.get("dialect") or "postgres")
+        sources.append((ddl.read_text(encoding="utf-8"), dialect, str(db.get("default_schema") or "public")))
+    return sources
+
+
+def _write_project(
+    registry: Registry,
+    name: str,
+    config: Path,
+    sources: list[tuple[str, str, str]],
+    queries: list[dict[str, Any]] | None,
+    workspace: Path,
+) -> tuple[Project, list[str]]:
+    """Draft the mapping from the first database, merge the others, register; remove the file on failure."""
     first = draft_mapping(*sources[0])
     notes = list(first.notes)
-    directory.mkdir(parents=True, exist_ok=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(first.to_yaml(), encoding="utf-8")
     os.chmod(config, 0o600)
     try:
@@ -181,7 +199,7 @@ def create_project(
             notes += more
         if queries:
             mapping._edit(mapping.read()[1], lambda doc: doc_queries(doc, queries))
-        project = registry.add(name, config, workspace or directory / "workspace")
+        project = registry.add(name, config, workspace)
     except BaseException:
         config.unlink(missing_ok=True)
         raise

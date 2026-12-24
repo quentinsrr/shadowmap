@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Structure: CLI split by command group (`cli/`), MongoDB translation split (`mongo_expr`), GUI routes declared with `@get`/`@post`, resolver `expr()` split into ordered steps.
 - Type checking: pyright (standard mode) runs in CI; sqlglot nodes are typed `exp.Expr`, their real base class. `docs/architecture.md` describes the layers, the translators and the two guards.
 
 - GUI: choose the workspace folder of a new project, edit the name and paths of a project ("Edit paths"), and set default folders for new projects and workspaces (Projects page). Two projects can no longer share or nest workspaces, and no mapping file can sit inside a workspace (the agent would read it; regenerating would delete it).
