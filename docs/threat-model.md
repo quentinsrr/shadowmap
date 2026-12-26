@@ -24,7 +24,8 @@ secrets. It does see the shape of your project and the logic of your queries.
 - **Categorical values.** Values listed in the mapping (`values: real -> fake`) are replaced in filters,
   inserts and CASE results.
 - **Numbers compared to data** (`mask_numbers`, on by default). A threshold such as `amount > 1500` becomes a
-  fake number of the same type and scale. Numbers in `safe_literals` are kept.
+  fake number between 100,000,000 and 999,999,999 with the same number of decimals. Order and magnitude are
+  not kept, so a masked threshold says nothing about the data. Numbers in `safe_literals` are kept.
 - **Data.** The workspace database (`shadow.duckdb`) holds synthetic rows drawn from the mapping's rules and the
   seed. No real row is copied, sampled or summarised into it.
 - **Environment.** Variables listed in the mapping get mock values in the workspace `.env`. The real values
