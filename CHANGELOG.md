@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- `docs/threat-model.md`: what the agent and the model provider see, what they do not, and what must be trusted.
+
 ## 0.8.0 - 2026-12-24
 
 ### Added

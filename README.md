@@ -37,6 +37,9 @@ Then open **shadowmap** from the menu, or run `shadowmap gui`. The page guides e
 
 Run the page and every real-side command in your own terminal or from the menu, never from inside an agent.
 
+What the agent sees and what it does not: [docs/threat-model.md](docs/threat-model.md). Read it before using
+shadowmap on regulated data.
+
 ## Demo
 
 ```bash
