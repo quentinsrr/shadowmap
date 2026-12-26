@@ -53,8 +53,10 @@ The agent, and so the model provider, can learn:
   gets a fake value, but the agent knows a value exists there.
 - **Fake names chosen badly.** shadowmap cannot tell that a fake name you typed (`patient_hiv_status`) reveals
   what it hides. Choose neutral names on the Mapping page.
-- **What the synthetic data rules say.** Ranges, distributions and regexes you write in the mapping end up in
-  the workspace data. Use plausible bounds, not real statistics.
+- **What the synthetic data rules say.** Ranges, distributions and regexes in the mapping end up in the
+  workspace data. The draft takes numeric bounds from the real DDL's `CHECK` constraints (`amount BETWEEN 0 AND
+  5000` gives min 0, max 5000): edit them if the bounds are confidential. Use plausible bounds, not real
+  statistics.
 
 Someone who knows the domain may recognise a well-known schema from its shape alone. If the shape itself is
 confidential, shadowmap is not enough.
@@ -82,8 +84,8 @@ shadowmap protects the boundary only if these hold:
 
 - A model provider that keeps and analyses everything it receives: it gets everything listed under
   "What is not hidden".
-- Correlation across sessions: the same seed gives the same fake names, so one provider sees the same
-  structure every time.
+- Correlation across sessions: the same mapping and seed give the same fake names, so one provider sees the
+  same structure every time.
 - A real name or value you type yourself into the workspace, a prompt or a fake name.
 - Real-side bugs in your translated SQL: `review` checks it against the synthetic data and the contracts, not
   against your real data. Read the diff before **Apply**.
