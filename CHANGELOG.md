@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Drafting from DDL no longer copies the numeric bounds of `CHECK` constraints into `min`/`max`: the agent
+  saw them in the mock data and the contracts, while `mask_numbers` hid the same values in queries. A note
+  counts the columns concerned.
+
 ### Documentation
 
 - `docs/threat-model.md`: what the agent and the model provider see, what they do not, and what must be trusted.

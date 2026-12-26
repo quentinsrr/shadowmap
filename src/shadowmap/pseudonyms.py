@@ -131,7 +131,7 @@ class Names:
         return self._pseudonym("lit", text, self.store.literals)
 
     def number(self, text: str) -> str:
-        """Numbers compared to data are business values too. Pseudonyms keep the type and the scale."""
+        """Numbers compared to data are business values too. Pseudonyms keep the number of decimals only."""
         if not self.config.mask_numbers or text in self.config.safe_literals:
             return text
         if not self.forward:

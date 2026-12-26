@@ -25,7 +25,7 @@ def test_pg_dump_is_drafted():
     assert agents["jeton"] == {"real": "jeton", "fake": "c08", "type": "UUID", "unique": True}
     assert agents["salaire_brut"]["type"] == "DOUBLE"
     assert columns(draft, "services")["budget_annuel"] == {
-        "real": "budget_annuel", "fake": "c03", "type": "DECIMAL(12,2)", "min": 0.0,
+        "real": "budget_annuel", "fake": "c03", "type": "DECIMAL(12,2)",
     }  # fmt: skip
     assert [c.get("primary_key") for c in absences.values()] == [True, True, None, None]
     assert absences["matricule"]["references"] == "rh.agents.matricule"
@@ -46,8 +46,6 @@ def test_yaml_is_a_valid_config_without_ddl_noise():
     ("ddl", "check"),
     [
         ("CREATE TABLE a (id INT PRIMARY KEY, b INT REFERENCES a)", ("a", "b", "references", "public.a.id")),
-        ("CREATE TABLE a (n NUMERIC(10,0) CHECK (n BETWEEN 1 AND 9))", ("a", "n", "max", 9.0)),
-        ("CREATE TABLE a (n NUMBER(5) NOT NULL, CHECK (0 < n))", ("a", "n", "min", 0.0)),
         ("CREATE TABLE a (n INT, UNIQUE (n))", ("a", "n", "unique", True)),
     ],
 )
@@ -55,6 +53,22 @@ def test_inline_constraints(ddl, check):
     table, column, key, value = check
     dialect = "oracle" if "NUMBER" in ddl else "postgres"
     assert columns(draft_mapping(ddl, dialect), table)[column][key] == value
+
+
+@pytest.mark.parametrize(
+    ("ddl", "dialect"),
+    [
+        ("CREATE TABLE a (n NUMERIC(10,0) CHECK (n BETWEEN 1731 AND 9473))", "postgres"),
+        ("CREATE TABLE a (n NUMBER(5) NOT NULL, CHECK (1731 < n), CHECK (n <= 9473))", "oracle"),
+    ],
+)
+def test_check_bounds_are_reported_never_copied(ddl, dialect):
+    draft = draft_mapping(ddl, dialect)
+    column = columns(draft, "a")["n"]
+    assert "min" not in column and "max" not in column
+    text = draft.to_yaml()
+    assert "1731" not in text and "9473" not in text
+    assert any("1 column(s) have numeric CHECK bounds" in n for n in draft.notes)
 
 
 def test_fake_names_avoid_real_names():

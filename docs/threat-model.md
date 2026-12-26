@@ -55,8 +55,8 @@ The agent, and so the model provider, can learn:
 - **Fake names chosen badly.** shadowmap cannot tell that a fake name you typed (`patient_hiv_status`) reveals
   what it hides. Choose neutral names on the Mapping page.
 - **What the synthetic data rules say.** Ranges, distributions and regexes in the mapping end up in the
-  workspace data. The draft takes numeric bounds from the real DDL's `CHECK` constraints (`amount BETWEEN 0 AND
-  5000` gives min 0, max 5000): edit them if the bounds are confidential. Use plausible bounds, not real
+  workspace data and in the contracts the agent reads. The draft never copies the bounds of `CHECK`
+  constraints from the real DDL; it notes how many columns had some. Use plausible bounds, not real
   statistics.
 
 Someone who knows the domain may recognise a well-known schema from its shape alone. If the shape itself is

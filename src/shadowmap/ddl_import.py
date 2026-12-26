@@ -139,7 +139,7 @@ def _column_name(node: exp.Expr) -> str | None:
 
 
 def _check(table: _Table, condition: exp.Expr) -> None:
-    """Simple numeric bounds become min/max; anything else is ignored."""
+    """Simple numeric bounds are read into min/max, only to report them; anything else is ignored."""
     while isinstance(condition, exp.Paren):
         condition = condition.this
     if isinstance(condition, exp.And):
@@ -354,6 +354,7 @@ def draft_mapping(
         edges.setdefault(key, set()).add(dest)
 
     out = []
+    bounded = 0
     for schema, tables in schemas.items():
         items = []
         for table in tables:
@@ -370,12 +371,17 @@ def draft_mapping(
                 link = links.get((table.schema, table.name, col.name.lower()))
                 if link:
                     item["references"] = f"{link[0].schema}.{link[0].name}.{link[1].name}"
-                for bound in ("min", "max"):
-                    if getattr(col, bound) is not None:
-                        item[bound] = getattr(col, bound)
+                # CHECK bounds are business values (a ceiling, an age limit): min/max would show them to the
+                # agent in the mock data and the contracts. They are counted, never copied.
+                bounded += col.min is not None or col.max is not None
                 columns.append(item)
             items.append({"real": table.name, "fake": fake_t[(table.schema, table.name)], "columns": columns})
         out.append({"real": schema, "fake": fake_s[schema], "tables": items})
+    if bounded:
+        notes.append(
+            f"{bounded} column(s) have numeric CHECK bounds, not copied: the agent would see them."
+            " Add mock min/max by hand if the queries need a range"
+        )
     if reader.ignored:
         notes.append(f"{reader.ignored} other statement(s) ignored (indexes, grants, functions...)")
     data = {"version": 1, "seed": secrets.randbits(63), "real_dialect": dialect, "schemas": out}
