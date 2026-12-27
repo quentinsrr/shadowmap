@@ -199,6 +199,8 @@ def _oracle_export(sql: str) -> str:
                     j += 1
                 i, table = j, False
                 continue
+        elif table and depth >= 1 and i and tokens[i - 1].token_type in (TokenType.COMMA, TokenType.L_PAREN):
+            pass  # first word of a column item: a column name (enable NUMBER), never a clause
         elif table and depth >= 1 and word[i] in _STATES:
             cut[i] = True
         elif (

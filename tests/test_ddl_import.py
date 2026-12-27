@@ -171,3 +171,10 @@ def test_oracle_alter_table_constraints_of_an_export():
     )
     assert columns(draft, "a")["K"]["primary_key"] is True
     assert columns(draft, "b")["K"]["references"] == "s.a.K"
+
+
+def test_oracle_columns_named_like_clauses_are_kept():
+    draft = draft_mapping(
+        "CREATE TABLE t (enable NUMBER, validate DATE, rely VARCHAR2(5), generated INT)", "oracle"
+    )
+    assert list(columns(draft, "t")) == ["enable", "validate", "rely", "generated"]
