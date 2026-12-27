@@ -7,6 +7,11 @@
 - Drafting from DDL no longer copies the numeric bounds of `CHECK` constraints into `min`/`max`: the agent
   saw them in the mock data and the contracts, while `mask_numbers` hid the same values in queries. A note
   counts the columns concerned.
+- Oracle DDL exports (`DBMS_METADATA.GET_DDL`, SQL Developer) are read whole: `ENABLE`, `NOVALIDATE`,
+  `USING INDEX`, identity and virtual column clauses, and table properties after the columns (LOB storage,
+  partitions) no longer make a table unreadable.
+- A `CREATE TABLE` that cannot be read gets a note naming it. Before, it was counted among the ignored
+  statements (indexes, grants), or kept cut short without a word.
 
 ### Documentation
 
